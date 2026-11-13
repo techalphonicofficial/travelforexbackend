@@ -310,10 +310,11 @@ class TripJackHotelService {
             throw new Error('Valid bookingId is required');
         }
 
+        // same host as book (hotel book URL); the hms host answers 403
         const response = await this.tripJackClient.post(
             `/oms/v3/hotel/cancel-booking/${encodeURIComponent(bookingId)}`,
             {},
-            { service: 'hotel-booker' }
+            { service: 'hotel' }
         );
 
         return response;

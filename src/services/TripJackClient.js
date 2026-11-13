@@ -41,7 +41,8 @@ class TripJackClient {
         data = undefined,
         params = undefined,
         headers = {},
-        service = 'hotel'
+        service = 'hotel',
+        timeout = 30000
     }) {
         if (!path) {
             throw new Error('TripJack API path is required');
@@ -72,7 +73,7 @@ class TripJackClient {
                 url,
                 data,
                 params,
-                timeout: 30000,
+                timeout,
                 headers: {
                     'Content-Type': 'application/json',
                     Accept: 'application/json',

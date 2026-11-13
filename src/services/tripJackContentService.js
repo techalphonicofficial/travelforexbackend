@@ -29,37 +29,71 @@ class TripJackContentService {
         const text = query.trim().slice(0, 80);
         const like = text.replace(/[%_\\]/g, (char) => `\\${char}`);
         const escape = (value) => this.tripJackCityRegionModel.sequelize.escape(value);
-        // match quality 0-3, +1.5 outside India (most customers search Indian
-        // places: "goa" -> Goa, India before Goa, Philippines; an exact
-        // foreign match still beats a weak Indian one)
+        // Same order as the supplier's search box ("delhi" -> Delhi and vicinity,
+        // New Delhi, National Capital Territory of Delhi, then areas of Delhi):
+        //   India:   name exact 0, starts with 1, a word starts with 2,
+        //            contains 3, only the parent place matches (an area) 3.5
+        //   abroad:  the same + 5, so foreign places come after every Indian one,
+        //            except the exact name of a big destination (vicinity / state): 0.5
+        // Country is stored in mixed case ("INDIA" / "India"), so compare upper case.
         const rankSql = `(CASE
             WHEN "cityName" ILIKE ${escape(like)} THEN 0
             WHEN "cityName" ILIKE ${escape(`${like}%`)} THEN 1
             WHEN "cityName" ILIKE ${escape(`% ${like}%`)} THEN 2
-            ELSE 3 END
-            + CASE WHEN "countryName" = 'INDIA' THEN 0 ELSE 1.5 END)`;
+            WHEN "cityName" ILIKE ${escape(`%${like}%`)} THEN 3
+            ELSE 3.5 END
+            + CASE
+                WHEN UPPER("countryName") = 'INDIA' THEN 0
+                -- big foreign destination ("Bali", "Paris and vicinity"): right after an exact Indian name
+                WHEN "cityName" ILIKE ${escape(like)} AND "regionType" IN ('MULTI_CITY_VICINITY', 'PROVINCE_STATE') THEN 0.5
+                ELSE 5 END)`;
+        // area of a matching place: "VASANT VIHAR, NEW DELHI, ..." for "delhi"
+        const parentLike = [escape(`%, ${like}%`), escape(`% ${like}%,%`)];
 
         const rows = await this.tripJackCityRegionModel.findAll({
             where: {
-                cityName: { [Op.iLike]: `%${like}%` },
-                ...(countryName && { countryName: String(countryName).toUpperCase() })
+                [Op.or]: [
+                    { cityName: { [Op.iLike]: `%${like}%` } },
+                    literal(`("fullRegionName" ILIKE ${parentLike[0]} OR "fullRegionName" ILIKE ${parentLike[1]})`)
+                ],
+                ...(countryName && { [Op.and]: [literal(`UPPER("countryName") = ${escape(String(countryName).toUpperCase())}`)] })
             },
             attributes: {
                 include: [[literal(rankSql), 'matchRank']]
             },
             order: [
                 [literal(rankSql), 'ASC'],
-                [literal(`CASE "regionType" WHEN 'CITY' THEN 0 WHEN 'MULTI_CITY_VICINITY' THEN 1 WHEN 'PROVINCE_STATE' THEN 2 ELSE 3 END`), 'ASC'],
-                [literal('LENGTH("cityName")'), 'ASC'],
+                [literal(`CASE "regionType" WHEN 'MULTI_CITY_VICINITY' THEN 0 WHEN 'CITY' THEN 1 WHEN 'PROVINCE_STATE' THEN 2 ELSE 3 END`), 'ASC'],
+                // supplier-curated entries are stored in mixed case ("London", "Delhi")
+                [literal(`CASE WHEN "cityName" <> UPPER("cityName") THEN 0 ELSE 1 END`), 'ASC'],
+                // plot / block / pocket style sub-areas last
+                [literal(`CASE WHEN "cityName" ~* '^(block|pocket|sector|plot|phase|gali|street|lane|road)\\M|\\m(block|pocket)$' OR "cityName" ~ '[0-9]' THEN 1 ELSE 0 END`), 'ASC'],
+                [literal('LENGTH("fullRegionName")'), 'ASC'],
                 ['cityName', 'ASC']
             ],
-            limit: Math.min(Math.max(Number(limit) || 10, 1), 20)
+            limit: 40
         });
 
-        return rows.map((row) => {
-            const plain = row.get ? row.get({ plain: true }) : row;
-            return { ...plain, matchRank: Number(plain.matchRank) };
-        });
+        // one row per place (the same place can come in upper and mixed case)
+        const seen = new Set();
+        return rows
+            .map((row) => {
+                const plain = row.get ? row.get({ plain: true }) : row;
+                const vicinity = String(plain.regionType).toUpperCase() === 'MULTI_CITY_VICINITY';
+                return {
+                    ...plain,
+                    matchRank: Number(plain.matchRank),
+                    // label as the supplier shows it: "Delhi AND VICINITY"
+                    displayName: vicinity ? `${plain.cityName} AND VICINITY` : plain.cityName
+                };
+            })
+            .filter((item) => {
+                const key = `${String(item.fullRegionName).toUpperCase()}|${item.regionType}`;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            })
+            .slice(0, Math.min(Math.max(Number(limit) || 10, 1), 20));
     }
 
     /**
