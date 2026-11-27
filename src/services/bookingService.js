@@ -28,6 +28,7 @@ const maskFareValidatePayload = (payload = {}) => {
             ...(traveller.pNum && { pNum: keepEnds(traveller.pNum, 1, 2) }),
             ...(traveller.pan && { pan: keepEnds(traveller.pan, 2, 1) }),
             ...(traveller.di && { di: keepEnds(traveller.di, 1, 1) }),
+            ...(traveller.ff && { ff: Object.fromEntries(Object.entries(traveller.ff).map(([code, number]) => [code, keepEnds(number, 1, 2)])) }),
         })),
     };
 };
@@ -51,11 +52,53 @@ class BookingService {
     constructor(
         tripJackFlightService,
         tripJackHotelService,
-        iciciPaymentService
+        iciciPaymentService,
+        markupService = null,
+        notificationService = null
     ) {
         this.tripJackFlightService = tripJackFlightService;
         this.tripJackHotelService = tripJackHotelService;
         this.iciciPaymentService = iciciPaymentService;
+        // customer pays net + markup; TripJack is always paid the net amount
+        this.markupService = markupService;
+        // customer emails (later SMS / WhatsApp); status changes are sent
+        // from the Booking model hook, "booking received" from here
+        this.notificationService = notificationService;
+    }
+
+    /*
+     * A new booking for the same supplier fare (customer went back and
+     * continued again): the user's older unpaid copies are closed as
+     * "payment not completed". A payment made on an old copy is still
+     * processed as usual (the payment flow does not look at this status).
+     */
+    async closeOlderUnpaid(booking) {
+        try {
+            const { Op } = require('sequelize');
+            if (!booking?.id || !booking.user_id || !booking.provider_booking_id) return 0;
+            const [count] = await Booking.update(
+                { status: 'PAYMENT_NOT_COMPLETED' },
+                {
+                    where: {
+                        id: { [Op.ne]: booking.id },
+                        user_id: booking.user_id,
+                        provider_booking_id: String(booking.provider_booking_id),
+                        status: 'INITIATED',
+                        payment_status: 'PENDING'
+                    }
+                }
+            );
+            return count;
+        } catch (error) {
+            console.error('Closing older unpaid bookings failed:', error.message);
+            return 0;
+        }
+    }
+
+    notifyBookingCreated(booking) {
+        if (this.notificationService && booking) {
+            this.notificationService.notifyBooking('BOOKING_CREATED', booking);
+        }
     }
 
 
@@ -206,7 +249,19 @@ class BookingService {
             throw error;
         }
 
-        const amount = Math.round((Number(review.option.pricing.totalPrice) + Number.EPSILON) * 100) / 100;
+        // Net price paid to TripJack (review totalPrice, used again after payment)
+        const netAmount = Math.round((Number(review.option.pricing.totalPrice) + Number.EPSILON) * 100) / 100;
+
+        // Customer price = net + admin markup (charged through the payment gateway)
+        const hotelMarkup = this.markupService
+            ? await this.markupService.hotelBookingMarkup(review.option, {
+                correlationId: reviewCorrelationId,
+                checkIn: data.search?.checkIn,
+                checkOut: data.search?.checkOut
+            })
+            : { amount: 0 };
+        const markupAmount = Number(hotelMarkup.amount) || 0;
+        const amount = Math.round((netAmount + markupAmount + Number.EPSILON) * 100) / 100;
         const priceChanged = clientAmount != null && Math.abs(Number(clientAmount) - amount) >= 1;
 
         // -------------------------------------------------
@@ -245,15 +300,32 @@ class BookingService {
                     review,
                     serverReviewedAt: new Date().toISOString()
                 },
+                // customer view: the markup sits inside taxes & fees
                 amountBreakup: {
                     total: amount,
-                    base: Number(review.option.pricing.basePrice ?? amount),
-                    taxes: Number(review.option.pricing.taxes || 0) + Number(review.option.pricing.mf || 0) + Number(review.option.pricing.mft || 0),
+                    base: Number(review.option.pricing.basePrice ?? netAmount),
+                    taxes: Math.round((Number(review.option.pricing.taxes || 0) + Number(review.option.pricing.mf || 0) + Number(review.option.pricing.mft || 0) + markupAmount) * 100) / 100,
                     discount: Number(review.option.pricing.discount || 0)
+                },
+                // admin only (removed from every customer response)
+                markup: {
+                    service: 'HOTEL',
+                    netAmount,
+                    markupAmount,
+                    // split of markupAmount (which is GST inclusive)
+                    profitAmount: hotelMarkup.profitAmount ?? 0,
+                    gstAmount: hotelMarkup.gstAmount ?? 0,
+                    gstRate: hotelMarkup.gstRate ?? 0,
+                    customerAmount: amount,
+                    rule: hotelMarkup.rule || null,
+                    rooms: hotelMarkup.rooms ?? null,
+                    nights: hotelMarkup.nights ?? null,
+                    appliedAt: new Date().toISOString()
                 }
             },
             payment_data: null
         });
+        await this.closeOlderUnpaid(booking);
 
         try {
             // -------------------------------------------------
@@ -285,6 +357,7 @@ class BookingService {
             };
 
             await booking.save();
+            this.notifyBookingCreated(booking);
 
             return {
                 booking: {
@@ -588,6 +661,21 @@ class BookingService {
 
                 const leadPan = String(passengers[0]?.pan || '').trim().toUpperCase();
 
+                // airlines flying this trip: a frequent flyer number is sent only for one of them
+                const tripAirlines = new Set(
+                    (Array.isArray(data?.review?.tripInfos) ? data.review.tripInfos : [])
+                        .flatMap((trip) => (Array.isArray(trip?.sI) ? trip.sI : []))
+                        .map((segment) => String(segment?.fD?.aI?.code || '').toUpperCase())
+                        .filter(Boolean)
+                );
+                const frequentFlyer = (passenger) => {
+                    const airline = String(passenger?.ffAirline || '').trim().toUpperCase();
+                    const number = String(passenger?.ffNumber || '').trim().toUpperCase();
+                    if (!number || String(passenger?.type).toUpperCase() === 'INFANT') return {};
+                    if (!/^[A-Z0-9]{2}$/.test(airline) || !tripAirlines.has(airline) || !/^[A-Z0-9]{4,20}$/.test(number)) return {};
+                    return { ff: { [airline]: number } };
+                };
+
 
                 // -------------------------------------------------
                 // Add-ons (TripJack SSR): seat / meal / baggage / extra
@@ -795,6 +883,9 @@ class BookingService {
                                         di: String(passenger.documentId).trim()
                                     }),
 
+                                    // Frequent flyer: travellerInfo[].ff = { "AI": "23422" } (TripJack air API)
+                                    ...frequentFlyer(passenger),
+
                                     ...passengerSsr
                                 };
                             }
@@ -989,11 +1080,20 @@ class BookingService {
                     throw new Error('A valid PAN of the lead traveller is required for this booking');
                 }
 
+                // Net amount: what TripJack is paid (fare + add-ons, no markup)
                 const chargeAmount = Math.round((validatedFare + addOnTotal) * 100) / 100;
 
-                // Same amount goes to the payment gateway and to TripJack book
+                // Admin markup on the fare only (add-ons carry none)
+                const flightMarkup = this.markupService
+                    ? await this.markupService.flightBookingMarkup(fareValidateBody, passengers)
+                    : { amount: 0 };
+                const markupAmount = Number(flightMarkup.amount) || 0;
+                const customerFare = Math.round((validatedFare + markupAmount) * 100) / 100;
+                const customerAmount = Math.round((chargeAmount + markupAmount) * 100) / 100;
+
+                // TripJack book gets the net amount; the payment gateway the customer amount
                 fareValidatePayload.paymentInfos = [{ amount: chargeAmount }];
-                booking.amount = chargeAmount;
+                booking.amount = customerAmount;
 
 
                 // -------------------------------------------------
@@ -1016,10 +1116,30 @@ class BookingService {
                     fareValidateCompleted:
                         true,
 
+                    // customer view (markup is part of the fare)
                     amountBreakup: {
-                        fare: validatedFare,
+                        fare: customerFare,
                         addOns: addOnTotal,
-                        total: chargeAmount
+                        total: customerAmount
+                    },
+
+                    // admin only (removed from every customer response)
+                    markup: {
+                        service: 'FLIGHT',
+                        netFare: validatedFare,
+                        addOns: addOnTotal,
+                        netAmount: chargeAmount,
+                        markupAmount,
+                        // split of markupAmount (which is GST inclusive)
+                        profitAmount: flightMarkup.profitAmount ?? 0,
+                        gstAmount: flightMarkup.gstAmount ?? 0,
+                        gstRate: flightMarkup.gstRate ?? 0,
+                        customerAmount,
+                        domestic: flightMarkup.domestic ?? null,
+                        rule: flightMarkup.rule || null,
+                        perTraveller: flightMarkup.perTraveller || null,
+                        pax: flightMarkup.pax || null,
+                        appliedAt: new Date().toISOString()
                     },
 
                     fareValidatedAt:
@@ -1028,6 +1148,7 @@ class BookingService {
 
 
                 await booking.save();
+                await this.closeOlderUnpaid(booking);
 
 
                 // -------------------------------------------------
@@ -1067,11 +1188,12 @@ class BookingService {
                     },
 
                     amountBreakup: {
-                        fare: validatedFare,
+                        fare: customerFare,
                         addOns: addOnTotal,
-                        total: chargeAmount
+                        total: customerAmount
                     },
 
+                    // supplier copy for server use only (the controller does not return it)
                     validation:
                         fareValidateResponse
                 };
@@ -1329,6 +1451,9 @@ class BookingService {
                 currency: booking.currency || 'INR',
                 environment
             });
+
+        // "booking received" email (sent once per booking, retries are skipped)
+        this.notifyBookingCreated(booking);
 
         // ----------------------------------------
         // 4. Return booking + payment

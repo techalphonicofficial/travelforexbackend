@@ -1422,6 +1422,46 @@ const bookingEmailScheduler =
     bookingEmailService
   );
 
+// flight / hotel booking texts edited by admins
+const BookingContentService = require('./services/BookingContentService');
+const bookingContentService = new BookingContentService(appSettingRepo);
+
+// ===== CUSTOMER NOTIFICATIONS (email now; SMS / WhatsApp later) =====
+// Provider per channel is chosen in admin Settings > Notifications.
+// To add a provider: write a class with the same contract as
+// notifications/providers/MailchimpTransactionalProvider.js, register it
+// below and list it in NotificationSettings.PROVIDERS.
+const NotificationSettings = require('./notifications/NotificationSettings');
+const NotificationService = require('./notifications/NotificationService');
+const OtpService = require('./notifications/OtpService');
+const MailchimpTransactionalProvider = require('./notifications/providers/MailchimpTransactionalProvider');
+const MailercloudProvider = require('./notifications/providers/MailercloudProvider');
+const SmtpEmailProvider = require('./notifications/providers/SmtpEmailProvider');
+const NotificationLog = require('./models/NotificationLog');
+const AuthOtp = require('./models/AuthOtp');
+
+const notificationSettings = new NotificationSettings(appSettingRepo);
+const notificationService = new NotificationService({
+  settings: notificationSettings,
+  NotificationLog,
+  AuthOtp,
+  providers: [
+    new MailercloudProvider(),
+    new MailchimpTransactionalProvider(),
+    new SmtpEmailProvider(bookingEmailService)
+  ]
+});
+notificationService.ensureTables().catch((error) =>
+  console.error('Notification tables check failed:', error.message)
+);
+const otpService = new OtpService(AuthOtp, notificationService);
+
+// booking status changes -> customer emails
+require('./notifications/bookingEvents').registerBookingNotifications(
+  require('./models/Booking'),
+  notificationService
+);
+
 // ===== TRIPJACK INITIALIZATION =====
 
 const tripJackConfigService =
@@ -1440,6 +1480,15 @@ const tripJackHotelService =
 const tripJackFlightService = new TripJackFlightService(
   tripJackClient
 );
+
+// Admin price markup on flight / hotel fares (customers see net + markup,
+// TripJack is always paid the net amount)
+const MarkupService = require('./services/MarkupService');
+const markupService = new MarkupService(require('./database'));
+markupService.ensureSchema().catch((error) =>
+  console.error('Markup settings column check failed:', error.message)
+);
+
 // Initialize payment service with both services
 const iciciPaymentService = new IciciPaymentService(
     tripJackFlightService,
@@ -1482,7 +1531,9 @@ const bookingService =
     new BookingService(
         tripJackFlightService,
         tripJackHotelService,
-        iciciPaymentService
+        iciciPaymentService,
+        markupService,
+        notificationService
     );
 
   const bookingController =
@@ -1511,8 +1562,14 @@ const apiCustomerController =
   new ApiCustomerController(
     authService,
     customerService,
-    leadRepo
+    leadRepo,
+    otpService,
+    notificationService
   );
+
+const AdminNotificationController = require('./controllers/AdminNotificationController');
+const adminNotificationController =
+  new AdminNotificationController(notificationSettings, notificationService);
 
 const pageController =
   new PageController(
@@ -1641,7 +1698,7 @@ const AdminProviderController =
 const adminProviderController =
   new AdminProviderController({
     ProviderConfig
-  });
+  }, markupService);
 
 
 
@@ -1722,11 +1779,12 @@ const TripJackHotelController =
 const TripJackFlightController = require('./controllers/TripJackFlightController');
 
 const tripJackFlightController =
-  new TripJackFlightController(tripJackFlightService);
+  new TripJackFlightController(tripJackFlightService, markupService);
 
 const tripJackHotelController =
   new TripJackHotelController(
-    tripJackHotelService
+    tripJackHotelService,
+    markupService
   );
 
 module.exports = {
@@ -1864,6 +1922,7 @@ module.exports = {
   },
 
   services: {
+    bookingContentService,
     userService,
     authService,
     roleService,
@@ -1892,6 +1951,7 @@ module.exports = {
   },
 
   controllers: {
+    adminNotificationController,
     roleController,
     moduleController,
     permissionController,

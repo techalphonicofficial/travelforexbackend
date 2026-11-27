@@ -138,8 +138,11 @@ app.use(async (req, res, next) => {
     const Notification = require('./container').models.Notification;
     const LeadFollowUp = require('./container').models.LeadFollowUp;
     if (Notification) {
-      res.locals.unreadNotificationCount = await Notification.count({ where: { is_read: false } });
-      res.locals.recentNotifications = await Notification.findAll({ where: { is_read: false }, order: [['created_at', 'DESC']], limit: 5 });
+      const visible = require('./notifications/adminAlerts').visibleTo(req.session.user);
+      res.locals.unreadNotificationCount = req.session.user
+        ? await Notification.count({ where: { ...visible, is_read: false } })
+        : 0;
+      res.locals.recentNotifications = [];
     } else {
       res.locals.unreadNotificationCount = 0;
       res.locals.recentNotifications = [];
@@ -461,6 +464,12 @@ app.use('/api/v1/property-reviews', reviewRoutes);
 const crmApiRoutes = require('./routes/crmApiRoutes');
 app.use('/api/v1/crm', crmApiRoutes);
 
+// Public texts of the flight / hotel booking pages
+app.get('/api/v1/booking-content', async (req, res) => {
+  const { bookingContentService } = require('./container').services;
+  return res.json({ success: true, data: await bookingContentService.get() });
+});
+
 // ===== Customer API Routes =====
 const apiCustomerRoutes = require('./routes/apiCustomerRoutes');
 app.use('/api/v1/customers', apiCustomerRoutes);
@@ -545,6 +554,20 @@ app.use(
     isAuthenticated,
     enforceWebPermission,
     paymentGatewayConfigRoutes
+);
+
+// Flight / hotel booking texts
+app.use('/admin/booking-content', isAuthenticated, enforceWebPermission, require('./routes/adminBookingContentRoutes'));
+
+// Topbar notification bell (live)
+app.use('/admin/alerts', isAuthenticated, require('./routes/adminAlertRoutes'));
+
+// Settings > Notifications (email provider, OTP, booking emails)
+app.use(
+    '/admin/notifications',
+    isAuthenticated,
+    enforceWebPermission,
+    require('./routes/adminNotificationRoutes')
 );
 
 

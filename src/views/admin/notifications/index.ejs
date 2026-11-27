@@ -1,0 +1,330 @@
+<style>
+  .nt-shell { padding: 24px; }
+  .nt-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  .nt-title { font-size: 24px; font-weight: 750; color: #111827; margin: 0 0 4px; }
+  .nt-muted { color: #6b7280; font-size: 14px; margin: 0; }
+  .nt-status { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-weight: 650; font-size: 13px; }
+  .nt-status.ok { background: #ecfdf5; color: #065f46; }
+  .nt-status.off { background: #fef3c7; color: #92400e; }
+  .nt-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .nt-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+  .nt-card h2 { font-size: 16px; font-weight: 700; color: #111827; margin: 0 0 4px; }
+  .nt-card .nt-muted { font-size: 13px; margin-bottom: 14px; }
+  .nt-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .nt-field.full { grid-column: 1 / -1; }
+  .nt-field label { display: block; font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 5px; }
+  .nt-field input, .nt-field select { width: 100%; border: 1px solid #d1d5db; border-radius: 8px; padding: 9px 11px; font-size: 14px; background: #fff; }
+  .nt-help { display: block; font-size: 12px; color: #6b7280; margin-top: 4px; }
+  .nt-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .nt-table th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: #6b7280; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; }
+  .nt-table td { padding: 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+  .nt-table td.c, .nt-table th.c { text-align: center; }
+  .nt-soon { font-size: 11px; color: #9ca3af; }
+  .nt-switch { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f1f5f9; }
+  .nt-switch:last-child { border-bottom: 0; }
+  .nt-switch input { margin-top: 3px; width: 18px; height: 18px; }
+  .nt-switch b { display: block; font-size: 14px; color: #111827; }
+  .nt-switch span { font-size: 12px; color: #6b7280; }
+  .nt-save { background: var(--color-primary, #0f4c81); color: #fff; border: 0; border-radius: 8px; padding: 11px 22px; font-weight: 700; }
+  .nt-btn { background: #fff; border: 1px solid #d1d5db; border-radius: 8px; padding: 9px 16px; font-weight: 650; }
+  .nt-badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+  .nt-badge.SENT { background: #ecfdf5; color: #065f46; }
+  .nt-badge.FAILED { background: #fef2f2; color: #991b1b; }
+  .nt-badge.PENDING, .nt-badge.SKIPPED { background: #f3f4f6; color: #374151; }
+  .nt-log-wrap { overflow-x: auto; }
+  .nt-error { color: #991b1b; font-size: 12px; max-width: 320px; word-break: break-word; }
+  @media (max-width: 1100px) { .nt-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 700px) { .nt-fields { grid-template-columns: 1fr; } .nt-shell { padding: 14px; } }
+</style>
+
+<%
+  const email = settings.email;
+  const brand = settings.brand;
+  const groups = [...new Set(events.map(e => e.group))];
+  const channelLabel = { email: 'Email', sms: 'SMS', whatsapp: 'WhatsApp' };
+  const providerAvailable = (channel) => (providers[channel] || []).some(p => p.available);
+%>
+
+<section class="nt-shell">
+
+  <div class="nt-header">
+    <div>
+      <h1 class="nt-title"><i class="bi bi-envelope-paper me-2"></i>Notification Settings</h1>
+      <p class="nt-muted">Emails customers get for OTP (signup, login, password reset) and flight / hotel bookings. SMS and WhatsApp will plug in here later.</p>
+    </div>
+    <span class="nt-status <%= emailReady ? 'ok' : 'off' %>">
+      <i class="bi <%= emailReady ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill' %>"></i>
+      <%= emailReady ? 'Email sending is active' : 'Email sending is not set up' %>
+    </span>
+  </div>
+
+  <% if (success) { %><div class="alert alert-success border-0" style="border-radius:8px;"><%= success %></div><% } %>
+  <% if (error) { %><div class="alert alert-danger border-0" style="border-radius:8px;"><%= error %></div><% } %>
+
+  <% if (!emailReady) { %>
+    <div class="alert alert-warning border-0" style="border-radius:8px;">
+      Until an email provider is set up, customers sign up and log in without OTP, booking emails are not sent
+      and password reset by email is unavailable.
+    </div>
+  <% } %>
+
+  <div class="nt-grid">
+
+    <form method="POST" action="/admin/notifications" id="ntForm">
+
+      <!-- Email provider -->
+      <div class="nt-card">
+        <h2><i class="bi bi-send me-1"></i> Email provider</h2>
+        <p class="nt-muted">Choose the service that sends customer emails. It can be changed at any time; templates and settings stay the same.</p>
+
+        <div class="nt-fields">
+          <div class="nt-field full">
+            <label for="email_provider">Provider</label>
+            <select id="email_provider" name="email_provider">
+              <option value="none" <%= email.provider === 'none' ? 'selected' : '' %>>Not set up (no emails)</option>
+              <% providers.email.filter(p => p.available).forEach(p => { %>
+                <option value="<%= p.key %>" <%= email.provider === p.key ? 'selected' : '' %>><%= p.label %></option>
+              <% }) %>
+            </select>
+          </div>
+
+          <div class="nt-field full" data-provider="mailercloud">
+            <label for="mailercloud_api_key">Mailercloud API key</label>
+            <input type="password" id="mailercloud_api_key" name="mailercloud_api_key" autocomplete="new-password"
+                   placeholder="<%= email.savedKeys.mailercloud ? 'Saved key ' + email.savedKeys.mailercloud + ' (leave blank to keep it)' : 'Paste the key from Mailercloud > Account > Integrations > API Keys' %>">
+            <span class="nt-help">Mailercloud &gt; Account &gt; Integrations &gt; API Keys &gt; copy the full key (use the copy icon; the list shows it masked).</span>
+          </div>
+
+          <div class="nt-field full" data-provider="mailchimp">
+            <label for="mailchimp_api_key">Mailchimp Transactional API key</label>
+            <input type="password" id="mailchimp_api_key" name="mailchimp_api_key" autocomplete="new-password"
+                   placeholder="<%= email.savedKeys.mailchimp ? 'Saved key ' + email.savedKeys.mailchimp + ' (leave blank to keep it)' : 'Paste the API key from Mailchimp Transactional > Settings > SMTP & API Info' %>">
+            <span class="nt-help">Use a Mailchimp <b>Transactional</b> (Mandrill) key. A normal Mailchimp Marketing key (ending in -us12 etc.) cannot send these emails.</span>
+          </div>
+
+          <div class="nt-field">
+            <label for="from_email">Default sender (From) email</label>
+            <input type="email" id="from_email" name="from_email" value="<%= email.fromEmail %>" placeholder="bookings@yourdomain.com">
+            <span class="nt-help" data-provider="mailercloud">Must be a <b>verified sender</b> in Mailercloud (Account &gt; Settings &gt; Senders, domain verified).</span>
+            <span class="nt-help" data-provider="mailchimp">Its domain must be verified (SPF/DKIM) in Mailchimp Transactional.</span>
+          </div>
+
+          <div class="nt-field">
+            <label for="from_name">Default sender name</label>
+            <input type="text" id="from_name" name="from_name" value="<%= email.fromName %>" placeholder="<%= brand.name %>">
+          </div>
+
+          <div class="nt-field">
+            <label for="reply_to">Reply-to email <small class="text-muted">(optional)</small></label>
+            <input type="email" id="reply_to" name="reply_to" value="<%= email.replyToSet || '' %>" placeholder="<%= email.replyTo || 'support@yourdomain.com' %>">
+            <span class="nt-help" data-provider="mailercloud">Leave blank unless it is also a verified sender in Mailercloud.</span>
+          </div>
+
+          <div class="nt-field">
+            <label for="admin_copy_email">Copy booking emails to <small class="text-muted">(optional)</small></label>
+            <input type="email" id="admin_copy_email" name="admin_copy_email" value="<%= email.adminCopy %>" placeholder="operations@yourdomain.com">
+            <span class="nt-help">Gets a copy (BCC) of every booking email. OTP emails are never copied.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sender per email type -->
+      <div class="nt-card">
+        <h2><i class="bi bi-person-badge me-1"></i> Senders by email type</h2>
+        <p class="nt-muted">
+          Send each type of email from its own address, e.g. OTP from noreply@ and bookings from booking@.
+          Leave blank to use the default sender above.
+          <span data-provider="mailercloud">Every address used here must be a verified sender in Mailercloud.</span>
+          <span data-provider="mailchimp">Every address must be on a domain verified in Mailchimp Transactional.</span>
+        </p>
+        <% senderGroups.forEach(group => { const s = (settings.senders && settings.senders[group.key]) || {}; %>
+          <div class="nt-fields" style="margin-bottom:14px;">
+            <div class="nt-field">
+              <label for="sender_<%= group.key %>_email"><%= group.label %>: from email</label>
+              <input type="email" id="sender_<%= group.key %>_email" name="sender_<%= group.key %>_email" value="<%= s.email || '' %>" placeholder="<%= group.example %>">
+              <span class="nt-help"><%= group.hint %></span>
+            </div>
+            <div class="nt-field">
+              <label for="sender_<%= group.key %>_name"><%= group.label %>: sender name</label>
+              <input type="text" id="sender_<%= group.key %>_name" name="sender_<%= group.key %>_name" value="<%= s.name || '' %>" placeholder="<%= email.fromName || group.exampleName %>">
+            </div>
+          </div>
+        <% }) %>
+      </div>
+
+      <!-- Branding -->
+      <div class="nt-card">
+        <h2><i class="bi bi-palette me-1"></i> Email branding</h2>
+        <p class="nt-muted">Company name, support email and phone come from CRM Settings &gt; Company Info.</p>
+        <div class="nt-fields">
+          <div class="nt-field">
+            <label for="site_url">Website URL</label>
+            <input type="url" id="site_url" name="site_url" value="<%= brand.siteUrl %>" placeholder="https://www.yourdomain.com">
+            <span class="nt-help">Used for "View booking" buttons.</span>
+          </div>
+          <div class="nt-field">
+            <label for="logo_url">Logo URL <small class="text-muted">(optional)</small></label>
+            <input type="url" id="logo_url" name="logo_url" value="<%= brand.logoUrl %>" placeholder="https://www.yourdomain.com/logo.png">
+            <span class="nt-help">A full https link (PNG/JPG). Without it the company name is shown.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- OTP -->
+      <div class="nt-card">
+        <h2><i class="bi bi-shield-lock me-1"></i> Email OTP</h2>
+        <p class="nt-muted">6-digit code, valid for 10 minutes. Works only while email sending is active.</p>
+        <label class="nt-switch">
+          <input type="checkbox" name="otp_signup" <%= settings.otp.signup ? 'checked' : '' %>>
+          <div><b>Verify email on signup</b><span>The account is created only after the customer enters the code sent to their email.</span></div>
+        </label>
+        <label class="nt-switch">
+          <input type="checkbox" name="otp_login" <%= settings.otp.login ? 'checked' : '' %>>
+          <div><b>OTP on every login</b><span>After the correct password, the customer also enters a code sent to their email.</span></div>
+        </label>
+      </div>
+
+      <!-- Events -->
+      <div class="nt-card">
+        <h2><i class="bi bi-bell me-1"></i> Customer notifications</h2>
+        <p class="nt-muted">Choose which events send a message. SMS and WhatsApp become available once their provider is added.</p>
+        <div class="nt-log-wrap">
+          <table class="nt-table">
+            <thead>
+              <tr>
+                <th>Event</th>
+                <% channels.forEach(ch => { %><th class="c"><%= channelLabel[ch] %></th><% }) %>
+              </tr>
+            </thead>
+            <tbody>
+              <% groups.forEach(group => { %>
+                <tr><td colspan="<%= channels.length + 1 %>" style="font-weight:700;color:#374151;background:#fafafa;"><%= group %></td></tr>
+                <% events.filter(e => e.group === group).forEach(ev => { %>
+                  <tr>
+                    <td><%= ev.label %><% if (ev.required) { %> <span class="nt-soon">(always on)</span><% } %></td>
+                    <% channels.forEach(ch => { %>
+                      <td class="c">
+                        <% if (ch === 'email') { %>
+                          <input type="checkbox" name="event_<%= ev.key %>_email" <%= settings.events[ev.key] && settings.events[ev.key].email ? 'checked' : '' %> <%= ev.required ? 'checked disabled' : '' %>>
+                        <% } else if (providerAvailable(ch)) { %>
+                          <input type="checkbox" name="event_<%= ev.key %>_<%= ch %>" <%= settings.events[ev.key] && settings.events[ev.key][ch] ? 'checked' : '' %>>
+                        <% } else { %>
+                          <span class="nt-soon">Coming soon</span>
+                        <% } %>
+                      </td>
+                    <% }) %>
+                  </tr>
+                <% }) %>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;margin-bottom:20px;">
+        <button type="submit" class="nt-save"><i class="bi bi-check2 me-1"></i> Save Settings</button>
+      </div>
+    </form>
+
+    <div>
+      <!-- Test -->
+      <div class="nt-card">
+        <h2><i class="bi bi-envelope-check me-1"></i> Send a test email</h2>
+        <p class="nt-muted">Save the settings first, then send a test to check the key and sender.</p>
+        <div class="nt-field">
+          <label for="test_email">Send to</label>
+          <input type="email" id="test_email" value="<%= (user && user.email) || '' %>" placeholder="you@example.com">
+        </div>
+        <div class="nt-field mt-2">
+          <label for="test_group">Send as</label>
+          <select id="test_group">
+            <option value="">Default sender</option>
+            <% senderGroups.forEach(group => { %>
+              <option value="<%= group.key %>"><%= group.label %> sender</option>
+            <% }) %>
+          </select>
+        </div>
+        <button type="button" class="nt-btn mt-3" id="testBtn"><i class="bi bi-send me-1"></i> Send test email</button>
+        <div id="testResult" class="small mt-2"></div>
+      </div>
+
+      <div class="nt-card">
+        <h2><i class="bi bi-info-circle me-1"></i> When emails are sent</h2>
+        <ul class="small text-secondary mb-0" style="padding-left:18px;line-height:1.7;">
+          <li><b>Booking received</b>: when the customer goes to pay</li>
+          <li><b>Payment successful / failed</b>: on the payment gateway result</li>
+          <li><b>Booking confirmed</b>: when the airline / hotel confirms (with PNR if issued)</li>
+          <li><b>PNR issued</b>: if the airline sends the PNR after confirmation</li>
+          <li><b>Booking failed</b>: paid but not confirmed, refund in progress</li>
+        </ul>
+        <p class="small text-secondary mt-2 mb-0">Each email goes once per booking, even if the gateway or airline sends the same update again.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="nt-card">
+    <h2><i class="bi bi-clock-history me-1"></i> Recent notifications</h2>
+    <p class="nt-muted">Last 50 messages. OTP codes are never stored or shown.</p>
+    <div class="nt-log-wrap">
+      <table class="nt-table">
+        <thead><tr><th>Time</th><th>Event</th><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead>
+        <tbody>
+          <% if (!logs.length) { %>
+            <tr><td colspan="6" class="text-center text-secondary py-4">No notifications sent yet.</td></tr>
+          <% } %>
+          <% logs.forEach(log => { %>
+            <tr>
+              <td style="white-space:nowrap;"><%= new Date(log.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) %></td>
+              <td><%= String(log.event).replace(/_/g, ' ') %></td>
+              <td><%= log.channel %><% if (log.provider) { %> <span class="nt-soon">(<%= log.provider %>)</span><% } %></td>
+              <td><%= log.recipient %></td>
+              <td><%= log.event === 'AUTH_OTP' ? 'OTP code' : (log.subject || '') %></td>
+              <td>
+                <span class="nt-badge <%= log.status %>"><%= log.status %></span>
+                <% if (log.error_message) { %><div class="nt-error"><%= log.error_message %></div><% } %>
+              </td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script>
+  (function () {
+    const select = document.getElementById('email_provider');
+    const toggle = () => {
+      document.querySelectorAll('[data-provider]').forEach((el) => {
+        el.style.display = el.dataset.provider === select.value ? '' : 'none';
+      });
+    };
+    select.addEventListener('change', toggle);
+    toggle();
+
+    const btn = document.getElementById('testBtn');
+    const out = document.getElementById('testResult');
+    btn.addEventListener('click', async () => {
+      const email = document.getElementById('test_email').value.trim();
+      out.className = 'small mt-2';
+      out.textContent = 'Sending...';
+      btn.disabled = true;
+      try {
+        const response = await fetch('/admin/notifications/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+          body: JSON.stringify({ email, group: document.getElementById('test_group').value })
+        });
+        const result = await response.json().catch(() => ({}));
+        out.className = 'small mt-2 ' + (result.success ? 'text-success' : 'text-danger');
+        out.textContent = result.message || (response.ok ? 'Sent' : 'Test email failed');
+      } catch (error) {
+        out.className = 'small mt-2 text-danger';
+        out.textContent = 'Test email failed: ' + error.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  })();
+</script>

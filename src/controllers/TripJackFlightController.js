@@ -8,13 +8,16 @@ const fail = (res, error, fallback) => {
 };
 
 class TripJackFlightController {
-    constructor(tripJackFlightService) {
+    constructor(tripJackFlightService, markupService = null) {
         this.tripJackFlightService = tripJackFlightService;
+        // customer prices include the admin markup (never the supplier net fare)
+        this.markupService = markupService;
     }
 
     async search(req, res) {
         try {
             const result = await this.tripJackFlightService.airSearchAll(req.body);
+            if (this.markupService) await this.markupService.applyFlightSearch(result, req.body);
             return res.json(result);
         } catch (error) {
             return fail(res, error, 'Unable to search flights right now. Please try again.');
@@ -36,6 +39,7 @@ class TripJackFlightController {
             if (result?.success === false) {
                 return res.json({ ...result, message: customerMessage(result.message, 'This fare is no longer available. Please choose another flight.') });
             }
+            if (this.markupService) await this.markupService.applyFlightReview(result);
             return res.json(result);
         } catch (error) {
             return fail(res, error, 'This fare is no longer available. Please choose another flight.');

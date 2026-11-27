@@ -209,6 +209,26 @@
                     </div>
                 </div>
             </div>
+            <div class="total-card" title="Confirmed (booked) bookings in this filter: amount customers paid">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="total-icon"><i class="bi bi-cash-coin"></i></div>
+                    <div>
+                        <div class="total-label">Sales (confirmed)</div>
+                        <div class="total-value" id="earningsSales">—</div>
+                        <div class="booking-sub" id="earningsNet"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="total-card" title="Markup earned on booked bookings, plus markup kept on bookings the customer cancelled">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="total-icon" style="color:#15803d"><i class="bi bi-graph-up-arrow"></i></div>
+                    <div>
+                        <div class="total-label">Markup profit (confirmed)</div>
+                        <div class="total-value" id="earningsProfit" style="color:#15803d">—</div>
+                        <div class="booking-sub" id="earningsGst"></div>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -222,6 +242,7 @@
             <div class="toolbar-right">
                 <input class="form-control" id="searchInput" type="search" placeholder="Reference, PNR, supplier ID, account name / email, mobile">
                 <select class="form-select" id="statusFilter" style="width: auto;">
+                    <option value="ACTIVE">Paid &amp; active (hide unpaid)</option>
                     <option value="">All statuses</option>
                     <option value="ACTION">Needs action</option>
                     <option value="BOOKED">Booked</option>
@@ -320,7 +341,7 @@
     const PAGE_LIMIT = 10;
 
     let currentType = 'ALL';
-    let currentStatus = '';
+    let currentStatus = 'ACTIVE';
     let currentQuery = '';
     let currentPage = 1;
     let totalPages = 0;
@@ -512,11 +533,13 @@
         $('paginationArea').classList.toggle('d-none', state !== 'table');
     }
 
-    async function loadBookings(page = 1) {
+    async function loadBookings(page = 1, { silent = false } = {}) {
         const version = ++requestVersion;
         currentPage = page;
-        showState('loading');
-        $('pagination').innerHTML = '';
+        if (!silent) {
+            showState('loading');
+            $('pagination').innerHTML = '';
+        }
 
         try {
             const params = new URLSearchParams({ type: currentType, page: String(page), limit: String(PAGE_LIMIT) });
@@ -533,11 +556,17 @@
             $('totalBookings').textContent = (Number(info.totalRecords) || 0).toLocaleString('en-IN');
             $('actionCount').textContent = (Number(result.summary?.actionCount) || 0).toLocaleString('en-IN');
 
+            const earnings = result.summary?.earnings || {};
+            $('earningsSales').textContent = money(earnings.sales || 0);
+            $('earningsNet').textContent = `${(Number(earnings.bookings) || 0).toLocaleString('en-IN')} booked • TripJack ${money(earnings.net || 0)}`;
+            $('earningsProfit').textContent = money(earnings.profit || 0);
+            $('earningsGst').textContent = `GST ${money(earnings.gst || 0)}${Number(earnings.keptProfit) > 0 ? ` • incl. ${money(earnings.keptProfit)} from cancelled` : ''}`;
+
             renderRows();
             renderPagination(info);
             showState(bookings.length ? 'table' : 'empty');
         } catch (error) {
-            if (version !== requestVersion) return;
+            if (version !== requestVersion || silent) return;
             $('errorText').textContent = error.message || 'Please try again.';
             showState('error');
         }
@@ -550,7 +579,19 @@
         if (data.refundRequired && refund.refundable > 0) flags.push('<span class="badge-custom danger"><i class="bi bi-cash-coin"></i> Refund due</span>');
         if (data.needsManualReview) flags.push('<span class="badge-custom warning"><i class="bi bi-eye"></i> Needs review</span>');
         if (refund.refunded > 0) flags.push(`<span class="badge-custom info">Refunded ${money(refund.refunded)}</span>`);
-        return flags.length ? `<div class="chips">${flags.join('')}</div>` : '';
+        // ticket / confirmation state, kept up to date from TripJack
+        if (normalized(b.status) === 'BOOKED') {
+            if (normalized(b.booking_type) === 'FLIGHT') {
+                const sync = data.ticketSync || {};
+                if (sync.hasTickets) flags.push('<span class="badge-custom success">Ticketed</span>');
+                else if (sync.complete) flags.push('<span class="badge-custom success">PNR issued (LCC)</span>');
+                else flags.push(`<span class="badge-custom warning">${airlinePnr(b) ? 'E-ticket pending' : 'PNR pending'}</span>`);
+            } else {
+                flags.push(getHotel(b).confirmation ? '<span class="badge-custom success">Hotel no. received</span>' : '<span class="badge-custom warning">Hotel no. pending</span>');
+            }
+        }
+        const chips = flags.length ? `<div class="chips">${flags.join('')}</div>` : '';
+        return chips + (data.lastStatusCheckAt ? `<div class="booking-sub">TripJack checked ${date(data.lastStatusCheckAt, true)}</div>` : '');
     }
 
     function renderRows() {
@@ -582,7 +623,10 @@
                     <td>${typeBadge(b.booking_type)}</td>
                     <td>${statusBadge(b.status)}${rowFlags(b)}</td>
                     <td>${statusBadge(b.payment_status)}</td>
-                    <td><span class="amount">${money(b.amount, b.currency)}</span></td>
+                    <td>
+                        <span class="amount">${money(b.amount, b.currency)}</span>
+                        ${data.markup && Number(data.markup.markupAmount) > 0 ? `<div class="booking-sub" title="TripJack net price and markup profit">Net ${money(data.markup.netAmount)} • <span style="color:#15803d;font-weight:600">+${money(data.markup.profitAmount ?? data.markup.markupAmount)}</span>${Number(data.markup.gstAmount) > 0 ? ` • GST ${money(data.markup.gstAmount)}` : ''}</div>` : ''}
+                    </td>
                     <td>
                         <div class="booking-main">${escapeHtml(airlinePnr(b) || (normalized(b.status) === 'BOOKED' && normalized(b.booking_type) === 'FLIGHT' ? 'PNR pending' : '—'))}</div>
                         <div class="booking-sub">${escapeHtml(b.provider_booking_id || '')}</div>
@@ -691,6 +735,7 @@
                 ${item('Airline PNR', airlinePnr(b) || (normalized(b.booking_type) === 'FLIGHT' ? 'Not received' : null))}
                 ${item('Supplier booking ID', b.provider_booking_id)}
             </div>`)}
+            ${renderPricing(b)}
             ${section('Booked by (account)', 'bi-person-badge', customer ? `<div class="detail-grid">
                 ${item('Name', customer.name)}
                 ${item('Email', customer.email)}
@@ -707,10 +752,12 @@
                 ${item('Mobile', [contact.countryCode, contact.mobile].filter(Boolean).join(' '))}
                 ${item('Name', [contact.title, contact.firstName, contact.lastName].filter(Boolean).join(' ') || null)}
             </div>`)}
+            ${data.notes || data.specialRequest ? section('Customer notes / special request', 'bi-chat-left-text', `<div class="alert-box amber" style="white-space:pre-line">${escapeHtml(data.notes || data.specialRequest)}</div><div class="small text-secondary">Not sent to TripJack automatically. Please add it in the supplier panel if needed.</div>`) : ''}
             ${data.emergencyContact ? section('Emergency contact', 'bi-telephone', `<div class="detail-grid">
                 ${item('Name', data.emergencyContact.name)}
                 ${item('Mobile', data.emergencyContact.mobile)}
             </div>`) : ''}
+            ${data.gstDetails ? section('GST details (not sent to TripJack: hotel has no GST claim)', 'bi-building-check', `<div class="detail-grid">${item('GSTIN', data.gstDetails.gstNumber)}${item('Company', data.gstDetails.registeredName)}</div>`) : ''}
             ${data.gstInfo ? section('GST details', 'bi-building-check', `<div class="detail-grid">
                 ${item('GSTIN', data.gstInfo.gstNumber)}
                 ${item('Company', data.gstInfo.registeredName)}
@@ -721,12 +768,42 @@
         `;
     }
 
+    /* Net price paid to TripJack, markup (profit) and customer price */
+    function renderPricing(b) {
+        const m = (b.booking_data || {}).markup;
+        if (!m) {
+            return section('Pricing & profit', 'bi-graph-up-arrow', '<div class="small text-secondary">No markup was applied to this booking (made before markup was set up). The customer paid the TripJack price.</div>');
+        }
+        const r = m.rule || {};
+        const ruleText = r.type === 'PERCENTAGE'
+            ? `${r.value}%`
+            : `₹${Number(r.value || 0).toLocaleString('en-IN')} fixed`;
+        const scope = m.service === 'FLIGHT'
+            ? `${m.domestic === false ? 'International' : 'Domestic'} flight • ${ruleText} adult/child • infant ₹${Number(r.infant || 0).toLocaleString('en-IN')}`
+            : `Hotel • ${ruleText}${r.type === 'FIXED' ? ` per room/night (${m.rooms || 1} room × ${m.nights || 1} night)` : ''}`;
+        const pax = m.pax ? Object.entries(m.pax).filter(([, n]) => n > 0).map(([t, n]) => `${n} ${t.toLowerCase()}`).join(', ') : '';
+        const perPax = m.perTraveller ? Object.entries(m.perTraveller).filter(([t]) => m.pax?.[t] > 0).map(([t, v]) => `${t.toLowerCase()} ${money(v)}`).join(', ') : '';
+        return section('Pricing & profit', 'bi-graph-up-arrow', `<div class="detail-grid">
+            ${item('TripJack net price (paid to supplier)', money(m.netAmount))}
+            ${m.service === 'FLIGHT' ? item('Net fare / add-ons', `${money(m.netFare)} / ${money(m.addOns || 0)}`) : ''}
+            ${item('Markup (profit)', `<b style="color:#15803d">${money(m.profitAmount ?? m.markupAmount)}</b>`, true)}
+            ${m.gstRate !== undefined ? item(`GST on markup (${m.gstRate}%)`, money(m.gstAmount || 0)) : ''}
+            ${m.gstRate !== undefined ? item('Total added to the net price', money(m.markupAmount)) : ''}
+            ${item('Customer price (charged)', money(m.customerAmount ?? b.amount))}
+            ${item('Markup rule used', scope)}
+            ${pax ? item('Travellers', pax) : ''}
+            ${perPax ? item(m.gstRate !== undefined ? 'Added per traveller (incl. GST)' : 'Markup per traveller', perPax) : ''}
+        </div>`);
+    }
+
     function renderFlight(b) {
         const data = b.booking_data || {};
         const segs = flightSegments(b);
         const review = data.review || {};
         const fare = review.totalPriceInfo?.totalFareDetail?.fC || {};
-        const taxes = review.totalPriceInfo?.totalFareDetail?.afC?.TAF || {};
+        // supplier tax breakup (customers only get the total, without breakup)
+        const validated = data.fareValidate?.response?.data || data.fareValidate?.response || {};
+        const taxes = validated.totalPriceInfo?.totalFareDetail?.afC?.TAF || review.totalPriceInfo?.totalFareDetail?.afC?.TAF || {};
         const pnrDetails = data.pnrDetails || {};
 
         const segHtml = segs.map((s, i) => {
@@ -755,13 +832,13 @@
         const breakup = data.amountBreakup || {};
         return `
             ${section('Itinerary', 'bi-airplane', segHtml || '<div class="small text-secondary">Itinerary not available.</div>')}
-            ${section('Fare', 'bi-cash-stack', `<div class="detail-grid">
+            ${section('Fare (as shown to the customer)', 'bi-cash-stack', `<div class="detail-grid">
                 ${item('Base fare', money(fare.BF))}
                 ${item('Taxes & fees', money(fare.TAF))}
-                ${item('Flight fare (TF)', money(breakup.fare ?? fare.TF))}
+                ${item('Flight fare', money(breakup.fare ?? fare.TF))}
                 ${item('Add-ons', money(breakup.addOns ?? 0))}
                 ${item('Total charged', money(breakup.total ?? b.amount))}
-                ${item('Tax breakup', Object.entries(taxes).map(([k, v]) => `${k}: ${v}`).join(', '))}
+                ${item('Supplier tax breakup (net, admin only)', Object.entries(taxes).map(([k, v]) => `${k}: ${v}`).join(', '))}
             </div>`)}
             ${section('Seats, meals & baggage', 'bi-bag', addOnHtml)}
         `;
@@ -792,7 +869,7 @@
         if (!list.length) return '<div class="small text-secondary">Traveller information unavailable.</div>';
 
         return `<div class="table-wrap"><table class="mini-table">
-            <thead><tr><th>#</th><th>Name</th><th>Type</th><th>DOB</th><th>Nationality</th><th>Passport</th><th>Expiry</th><th>PAN</th><th>ID</th><th>PNR</th><th>Ticket no.</th></tr></thead>
+            <thead><tr><th>#</th><th>Name</th><th>Type</th><th>DOB</th><th>Nationality</th><th>Passport</th><th>Expiry</th><th>PAN</th><th>ID</th><th>Frequent flyer</th><th>PNR</th><th>Ticket no.</th></tr></thead>
             <tbody>${list.map((p, i) => `<tr>
                 <td>${i + 1}${p.isLead || i === 0 ? ' <span class="badge-custom neutral">Lead</span>' : ''}</td>
                 <td><b>${escapeHtml([p.title, p.firstName, p.lastName].filter(Boolean).join(' '))}</b></td>
@@ -803,6 +880,7 @@
                 <td>${escapeHtml(p.passportExpiry || '—')}</td>
                 <td>${escapeHtml(p.pan || '—')}</td>
                 <td>${escapeHtml(p.documentId || '—')}</td>
+                <td>${escapeHtml(p.ffNumber ? `${p.ffAirline || ''} ${p.ffNumber}` : '—')}</td>
                 <td>${escapeHtml(p.pnr || '—')}</td>
                 <td>${escapeHtml(p.ticketNumber || '—')}</td>
             </tr>`).join('')}</tbody></table></div>`;
@@ -812,6 +890,7 @@
         const refund = b.refundSummary || {};
         const refunds = b.booking_data?.refunds || [];
         const confirmed = normalized(b.status) === 'BOOKED';
+        const open = confirmed || ['BOOKING_IN_PROGRESS', 'ON_HOLD'].includes(normalized(b.status));
 
         const paymentRows = payments.length ? `<div class="table-wrap"><table class="mini-table">
             <thead><tr><th>Merchant txn</th><th>Gateway txn</th><th>Amount</th><th>Status</th><th>Created</th><th>Paid at</th></tr></thead>
@@ -825,7 +904,7 @@
             </tr>`).join('')}</tbody></table></div>` : '<div class="small text-secondary">No payment attempts.</div>';
 
         const refundRows = refunds.length ? `<div class="table-wrap"><table class="mini-table">
-            <thead><tr><th>Date</th><th>Amount</th><th>Method</th><th>Status</th><th>Reference</th><th>Reason</th><th>By</th></tr></thead>
+            <thead><tr><th>Date</th><th>Amount</th><th>Method</th><th>Status</th><th>Reference</th><th>Reason</th><th>By</th><th></th></tr></thead>
             <tbody>${refunds.map(r => `<tr>
                 <td>${date(r.createdAt, true)}</td>
                 <td>${money(r.amount)}</td>
@@ -834,19 +913,22 @@
                 <td>${escapeHtml(r.gatewayRef || r.refundTxnNo || r.reference || '—')}</td>
                 <td>${escapeHtml(r.reason)}</td>
                 <td>${escapeHtml(r.by?.name || r.by?.email || '—')}</td>
+                <td class="text-nowrap">${r.method === 'GATEWAY' && r.refundTxnNo && ['PROCESSING', 'FAILED'].includes(normalized(r.status)) ? `<button type="button" class="btn btn-sm btn-outline-primary" data-refund-check="${escapeHtml(r.id)}">Check status</button>${normalized(r.status) === 'PROCESSING' ? ` <button type="button" class="btn btn-sm btn-outline-danger" data-refund-fail="${escapeHtml(r.id)}">Mark failed</button>` : ''}` : ''}</td>
             </tr>`).join('')}</tbody></table></div>` : '<div class="small text-secondary">No refunds yet.</div>';
 
-        const form = refund.refundable > 0 ? `
+        // confirmed booking: markup is kept when the customer cancels
+        const keeps = Number(refund.retained) > 0;
+        const form = refund.refundable > 0 || (keeps && refund.balance > 0 && confirmed) ? `
             <div class="refund-box">
                 <div class="d-flex justify-content-between flex-wrap gap-2 mb-3">
                     <b><i class="bi bi-cash-coin me-1"></i> Issue refund</b>
-                    <span class="small text-secondary">Paid ${money(refund.paid)} • Refunded ${money(refund.refunded)} • <b>Refundable ${money(refund.refundable)}</b></span>
+                    <span class="small text-secondary">Paid ${money(refund.paid)} • Refunded ${money(refund.refunded)} • ${keeps ? `Markup kept ${money(refund.retained)} • ` : ''}<b>Refundable <span id="refundMax">${money(refund.refundable)}</span></b></span>
                 </div>
-                ${confirmed ? '<div class="alert-box amber">This booking is <b>confirmed</b>. Cancel the ticket in the supplier panel first, then refund the customer.</div>' : ''}
+                ${confirmed ? '<div class="alert-box amber">This booking is <b>confirmed</b>. Cancel the ticket in the supplier panel first. If the customer cancelled, enter only the amount TripJack refunded; the markup is not refunded.</div>' : ''}
                 <form id="refundForm" class="row g-2">
                     <div class="col-md-3">
                         <label class="form-label small mb-1">Amount (₹)</label>
-                        <input class="form-control" name="amount" type="number" min="1" step="0.01" max="${refund.refundable}" value="${refund.refundable}" required>
+                        <input class="form-control" name="amount" type="number" min="1" step="0.01" max="${refund.refundable}" data-customer="${refund.refundable}" data-supplier="${refund.balance ?? refund.refundable}" value="${confirmed || keeps ? '' : refund.refundable}" placeholder="${confirmed || keeps ? 'Amount refunded by TripJack' : ''}" required>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label small mb-1">Method</label>
@@ -863,13 +945,20 @@
                         <label class="form-label small mb-1">Bank / UTR reference</label>
                         <input class="form-control" name="reference" maxlength="100">
                     </div>
-                    ${confirmed ? `<div class="col-12"><label class="form-check small"><input class="form-check-input" type="checkbox" name="supplierCancelled"> I have cancelled this booking with the supplier</label></div>` : ''}
+                    ${keeps ? `<div class="col-md-6">
+                        <label class="form-label small mb-1">Cancelled by</label>
+                        <select class="form-select" name="cancelledBy">
+                            <option value="CUSTOMER">Customer (markup is kept)</option>
+                            <option value="SUPPLIER">Airline / hotel (full refund allowed)</option>
+                        </select>
+                    </div>` : ''}
+                    ${open ? `<div class="col-12"><label class="form-check small"><input class="form-check-input" type="checkbox" name="supplierCancelled"> I have cancelled this booking with the supplier</label></div>` : ''}
                     <div class="col-12 d-flex align-items-center gap-2 mt-2">
                         <button class="btn btn-primary btn-sm" type="submit" id="refundSubmit"><i class="bi bi-arrow-return-left me-1"></i> Refund</button>
                         <span class="small" id="refundMsg"></span>
                     </div>
                 </form>
-            </div>` : `<div class="alert-box ${refund.paid ? 'green' : 'amber'}">${refund.paid ? 'Fully refunded.' : 'No successful payment on this booking, nothing to refund.'}</div>`;
+            </div>` : `<div class="alert-box ${refund.paid ? 'green' : 'amber'}">${refund.paid ? (keeps ? `Refund completed. Markup ${money(refund.retained)} was kept.` : 'Fully refunded.') : 'No successful payment on this booking, nothing to refund.'}</div>`;
 
         return `
             ${section('Refund', 'bi-arrow-return-left', form)}
@@ -961,11 +1050,33 @@
     }
 
     function bindRefundForm() {
+        document.querySelectorAll('[data-refund-check],[data-refund-fail]').forEach((button) => button.addEventListener('click', async () => {
+            const markFailed = Boolean(button.dataset.refundFail);
+            const id = button.dataset.refundFail || button.dataset.refundCheck;
+            if (markFailed && !window.confirm('Only do this after confirming in the ICICI dashboard that the money was NOT refunded. Mark this refund as failed?')) return;
+            button.disabled = true;
+            try {
+                const result = await api(`/${encodeURIComponent(openBookingId)}/refunds/${encodeURIComponent(id)}/check`, { method: 'POST', body: JSON.stringify({ markFailed }) });
+                window.alert(result.message);
+                await openDetails(openBookingId);
+                loadBookings(currentPage);
+            } catch (error) {
+                window.alert(error.message);
+                button.disabled = false;
+            }
+        }));
+
         const form = $('refundForm');
         if (!form) return;
 
         form.method.addEventListener('change', () => {
             $('manualRefRow').classList.toggle('d-none', form.method.value !== 'MANUAL');
+        });
+
+        form.cancelledBy?.addEventListener('change', () => {
+            const max = form.cancelledBy.value === 'SUPPLIER' ? form.amount.dataset.supplier : form.amount.dataset.customer;
+            form.amount.max = max;
+            $('refundMax').textContent = money(max);
         });
 
         form.addEventListener('submit', async (event) => {
@@ -987,6 +1098,7 @@
                         method,
                         reason: form.reason.value,
                         reference: form.reference?.value || '',
+                        cancelledBy: form.cancelledBy?.value || 'CUSTOMER',
                         supplierCancelled: Boolean(form.supplierCancelled?.checked)
                     })
                 });
@@ -1056,6 +1168,15 @@
     $('retryBtn').addEventListener('click', () => loadBookings(currentPage));
 
     loadBookings(1);
+
+    // live list: every 30 seconds while the page is visible and no booking is open
+    setInterval(() => {
+        if (!document.hidden && !document.querySelector('.modal.show')) loadBookings(currentPage, { silent: true });
+    }, 30000);
+
+    // opened from a notification
+    const fromAlert = new URLSearchParams(window.location.search).get('booking');
+    if (fromAlert && /^\d+$/.test(fromAlert)) openDetails(fromAlert);
 })();
 </script>
 </body>

@@ -108,6 +108,51 @@ class AuthService {
     return { user };
   }
 
+  /* Case-insensitive: is this email already registered? */
+  async emailTaken(email) {
+    const { fn, col, where } = require('sequelize');
+    const user = await this.userRepo.model.findOne({
+      where: where(fn('LOWER', col('email')), String(email || '').trim().toLowerCase()),
+      attributes: ['id']
+    });
+    return Boolean(user);
+  }
+
+  /* Signup after email OTP: the password was hashed before the OTP was sent */
+  async customerRegisterHashed({ name, email, phone_number, passwordHash }) {
+    const user = await this.userRepo.create({
+      name,
+      email,
+      phone_number,
+      password: passwordHash,
+      type: 'customer',
+      role_id: null,
+      status: true
+    });
+    return { user };
+  }
+
+  hashPassword(password) {
+    return bcrypt.hash(password, 10);
+  }
+
+  /* User with role (and permissions for staff), as login() returns it */
+  async findUserForSession(id) {
+    const user = await this.userRepo.model.findByPk(id, {
+      include: this.userRepo.Role ? [{ model: this.userRepo.Role, as: 'role' }] : []
+    });
+    if (!user) throw new Error('User not found');
+    if (!user.status) throw new Error('Account is deactivated');
+    user.role_name = user.role ? user.role.name : null;
+    if (['admin', 'manager', 'employee'].includes(user.type) && user.role_id) {
+      const permissions = await this.roleRepo.getRolePermissions(user.role_id);
+      user.permissions = permissions.map(p => p.name);
+    } else {
+      user.permissions = [];
+    }
+    return user;
+  }
+
   async changePassword(id, newPassword) {
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     return this.userRepo.update(id, {
@@ -115,6 +160,11 @@ class AuthService {
       reset_password_token: null,
       reset_password_expires: null
     });
+  }
+
+  /* Password reset after a verified email OTP */
+  async setPasswordForUser(userId, newPassword) {
+    return this.changePassword(userId, newPassword);
   }
 
   async requestPasswordReset(email) {

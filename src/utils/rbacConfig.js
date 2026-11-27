@@ -168,6 +168,28 @@ const NAV_ITEMS = [
     stripIcon: 'bi-credit-card-fill',
     active: title => title === 'Payment Gateway Configuration',
     routePrefixes: ['/admin/payment-gateways']
+  },
+  {
+    key: 'booking_content',
+    module: 'Booking Content',
+    permission: 'Booking Content',
+    label: 'Booking Content',
+    href: '/admin/booking-content',
+    icon: 'bi-card-text',
+    stripIcon: 'bi-card-text',
+    active: title => title === 'Booking Content',
+    routePrefixes: ['/admin/booking-content']
+  },
+  {
+    key: 'notification_setting',
+    module: 'Notification Settings',
+    permission: 'Notification Settings',
+    label: 'Notification Setting',
+    href: '/admin/notifications',
+    icon: 'bi-envelope',
+    stripIcon: 'bi-envelope-fill',
+    active: title => title === 'Notification Settings',
+    routePrefixes: ['/admin/notifications']
   }
 ];
 

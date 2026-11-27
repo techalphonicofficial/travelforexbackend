@@ -1,0 +1,33 @@
+<section style="padding:24px;">
+  <h1 class="h4 fw-bold mb-1">Booking Content</h1>
+  <p class="text-muted">Texts customers see while booking flights and hotels. In the list boxes write one point per line. Clear a box to go back to the default text.</p>
+
+  <% if (success) { %><div class="alert alert-success border-0"><%= success %></div><% } %>
+  <% if (error) { %><div class="alert alert-danger border-0"><%= error %></div><% } %>
+
+  <form method="POST" action="/admin/booking-content">
+    <div class="row g-4">
+      <% [['flight', 'Flights'], ['hotel', 'Hotels']].forEach(([type, label]) => { const c = content[type]; %>
+        <div class="col-lg-6">
+          <div class="card border-0 shadow-sm"><div class="card-body">
+            <h2 class="h5 fw-bold mb-3"><%= label %></h2>
+
+            <label class="form-label fw-semibold" for="<%= type %>_dt">Price pop-up: title</label>
+            <input class="form-control mb-3" id="<%= type %>_dt" name="<%= type %>_disclaimerTitle" maxlength="120" value="<%= c.disclaimerTitle %>">
+
+            <label class="form-label fw-semibold" for="<%= type %>_d">Price pop-up: text</label>
+            <textarea class="form-control mb-1" id="<%= type %>_d" name="<%= type %>_disclaimer" rows="4" maxlength="1500"><%= c.disclaimer %></textarea>
+            <div class="form-text mb-3">Shown when the customer selects a <%= type === 'flight' ? 'flight' : 'hotel' %> from the list, and above the list.</div>
+
+            <label class="form-label fw-semibold" for="<%= type %>_i">Portal booking instructions (one per line)</label>
+            <textarea class="form-control mb-3" id="<%= type %>_i" name="<%= type %>_instructions" rows="9" maxlength="8000"><%= c.instructions.join('\n') %></textarea>
+
+            <label class="form-label fw-semibold" for="<%= type %>_t">General terms &amp; conditions (one per line)</label>
+            <textarea class="form-control" id="<%= type %>_t" name="<%= type %>_terms" rows="12" maxlength="12000"><%= c.terms.join('\n') %></textarea>
+          </div></div>
+        </div>
+      <% }) %>
+    </div>
+    <div class="text-end mt-3"><button type="submit" class="btn btn-primary px-4">Save content</button></div>
+  </form>
+</section>

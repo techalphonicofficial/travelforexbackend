@@ -1,6 +1,7 @@
 class AdminProviderController {
-    constructor(models = {}) {
+    constructor(models = {}, markupService = null) {
         this.ProviderConfig = models.ProviderConfig;
+        this.markupService = markupService;
     }
 
     async index(req, res) {
@@ -15,6 +16,16 @@ class AdminProviderController {
                 order: [['created_at', 'DESC']]
             });
 
+            // Markup settings of the active TripJack configuration
+            let markup = null;
+            if (this.markupService) {
+                try {
+                    markup = await this.markupService.getActive();
+                } catch (error) {
+                    console.error('Markup settings load error:', error.message);
+                }
+            }
+
             return res.render('admin/providers/index', {
                 title: 'API Providers',
                 providers: providers.map((row) =>
@@ -22,6 +33,7 @@ class AdminProviderController {
                         ? row.get({ plain: true })
                         : row
                 ),
+                markup,
                 success: req.query.success || '',
                 error: req.query.error || '',
                 user: req.session.user
@@ -206,6 +218,71 @@ class AdminProviderController {
         }
     }
 
+    // POST /admin/providers/markup  (flight + hotel price markup)
+    async saveMarkup(req, res) {
+        const back = (key, message) =>
+            res.redirect(`/admin/providers?${key}=${encodeURIComponent(message)}`);
+        try {
+            if (!this.markupService) return back('error', 'Markup service is not configured');
+
+            const active = await this.markupService.getActive();
+            if (!active.providerId) {
+                return back('error', 'Add the TRIPJACK provider configuration before setting a markup');
+            }
+
+            const body = req.body || {};
+            const raw = {
+                flight: {
+                    domestic: {
+                        type: body.flight_domestic_type,
+                        value: body.flight_domestic_value,
+                        infant: body.flight_domestic_infant
+                    },
+                    international: {
+                        type: body.flight_international_type,
+                        value: body.flight_international_value,
+                        infant: body.flight_international_infant
+                    }
+                },
+                hotel: {
+                    type: body.hotel_type,
+                    value: body.hotel_value
+                },
+                gstRate: body.gst_rate
+            };
+
+            // reject bad input instead of silently changing it
+            const numbers = [
+                ['Flight domestic markup', raw.flight.domestic.value, raw.flight.domestic.type],
+                ['Flight domestic infant amount', raw.flight.domestic.infant, 'FIXED'],
+                ['Flight international markup', raw.flight.international.value, raw.flight.international.type],
+                ['Flight international infant amount', raw.flight.international.infant, 'FIXED'],
+                ['Hotel markup', raw.hotel.value, raw.hotel.type],
+                ['GST rate', raw.gstRate, 'PERCENTAGE']
+            ];
+            for (const [label, value, type] of numbers) {
+                const n = Number(value === '' || value === undefined ? 0 : value);
+                if (!Number.isFinite(n) || n < 0) return back('error', `${label} must be 0 or more`);
+                if (String(type).toUpperCase() === 'PERCENTAGE' && n > 100) {
+                    return back('error', `${label} cannot be more than 100%`);
+                }
+                if (n > 100000) return back('error', `${label} is too large`);
+            }
+
+            const user = req.session?.user || {};
+            await this.markupService.saveSettings(
+                active.providerId,
+                raw,
+                user.name || user.email || (user.id ? `User ${user.id}` : null)
+            );
+
+            return back('success', 'Markup settings saved. New searches and bookings use them right away.');
+        } catch (error) {
+            console.error('Admin markup save error:', error);
+            return back('error', 'Unable to save markup settings');
+        }
+    }
+
     async delete(req, res) {
         try {
             if (!this.ProviderConfig) {
@@ -252,17 +329,77 @@ class AdminProviderController {
         return row && row.get ? row.get({ plain: true }) : row;
     }
 
-    static refundTotals(booking) {
+    /*
+     * A booking the supplier confirmed and the customer then cancels: the
+     * markup (with its GST) is kept, only the supplier's refund goes back.
+     * Never confirmed, or cancelled by the airline / hotel: full refund.
+     */
+    static retainedMarkup(booking, cancelledBy = null) {
+        const data = booking?.booking_data || {};
+        const tj = data.tripjack || data.tripJack || {};
+        const refunds = Array.isArray(data.refunds) ? data.refunds : [];
+        const bySupplier = cancelledBy === 'SUPPLIER' ||
+            refunds.some((r) => r.cancelledBy === 'SUPPLIER' && AdminProviderController.refundCounted(r));
+        if (bySupplier) return 0;
+
+        const wasConfirmed = Boolean(data.confirmedAt || tj.bookedAt || refunds.some((r) => r.supplierCancelled));
+        const confirmed = booking?.status === 'BOOKED' || (booking?.status === 'CANCELLED' && wasConfirmed);
+        return confirmed ? Math.max(0, Number(data.markup?.markupAmount) || 0) : 0;
+    }
+
+    /* ICICI "R1000" = accepted: older entries saved it as FAILED */
+    static refundCounted(r) {
+        return ['SUCCESS', 'PROCESSING', 'MANUAL'].includes(r?.status) ||
+            (r?.status === 'FAILED' && !r.checkedAt && r.gatewayResponse?.responseCode === 'R1000');
+    }
+
+    static refundTotals(booking, cancelledBy = null) {
         const refunds = Array.isArray(booking?.booking_data?.refunds) ? booking.booking_data.refunds : [];
-        const counted = refunds.filter((r) => ['SUCCESS', 'PROCESSING', 'MANUAL'].includes(r.status));
+        const counted = refunds.filter(AdminProviderController.refundCounted);
         const refunded = counted.reduce((sum, r) => sum + Number(r.amount || 0), 0);
         const paid = ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(booking?.payment_status)
             ? Number(booking.amount || 0)
             : 0;
+        const retained = AdminProviderController.retainedMarkup(booking, cancelledBy);
         return {
             paid,
             refunded: Math.round(refunded * 100) / 100,
-            refundable: Math.max(0, Math.round((paid - refunded) * 100) / 100)
+            retained: paid ? retained : 0,
+            // whole balance (airline / hotel cancelled), and what may go back now
+            balance: Math.max(0, Math.round((paid - refunded) * 100) / 100),
+            refundable: Math.max(0, Math.round((paid - retained - refunded) * 100) / 100)
+        };
+    }
+
+    /* Booking fields that follow from its refunds */
+    static refundState(booking, refunds) {
+        const plain = AdminProviderController.plain(booking);
+        const data = { ...(plain.booking_data || {}), refunds };
+        const totals = AdminProviderController.refundTotals({ ...plain, booking_data: data });
+        const counted = refunds.filter(AdminProviderController.refundCounted);
+        const settled = counted.length > 0 && totals.refundable <= 0;
+
+        let status = plain.status;
+        if (['BOOKED', 'CANCELLED'].includes(status)) {
+            if (settled || counted.some((r) => r.supplierCancelled)) status = 'CANCELLED';
+        } else if (settled) {
+            status = 'REFUNDED';
+        } else if (status === 'REFUNDED') {
+            // a refund that turned out to have failed
+            status = refunds[refunds.length - 1]?.previousStatus || 'BOOKING_FAILED';
+        }
+
+        return {
+            totals,
+            fields: {
+                status,
+                payment_status: !counted.length ? 'SUCCESS' : totals.balance <= 0 ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
+                booking_data: {
+                    ...data,
+                    ...(settled && { refundRequired: false }),
+                    ...(!settled && status === 'BOOKING_FAILED' && { refundRequired: true })
+                }
+            }
         };
     }
 
@@ -344,6 +481,9 @@ class AdminProviderController {
                         sqlWhere(literal(`booking_data->>'needsManualReview'`), 'true')
                     ]
                 });
+            } else if (status === 'ACTIVE') {
+                // hides unpaid / abandoned attempts
+                where.status = { [Op.notIn]: ['INITIATED', 'PAYMENT_NOT_COMPLETED', 'REVIEW_FAILED', 'PAYMENT_INITIATION_FAILED', 'PAYMENT_FAILED'] };
             } else if (status) {
                 where.status = status;
             }
@@ -379,6 +519,60 @@ class AdminProviderController {
                 }
             });
 
+            // Markup earnings on confirmed (BOOKED) bookings for this filter
+            let earnings = { bookings: 0, sales: 0, net: 0, profit: 0, gst: 0 };
+            try {
+                const { fn, col } = require('sequelize');
+                // older bookings have no GST split: all of the markup is profit
+                const markupOf = `COALESCE((booking_data->'markup'->>'profitAmount')::numeric, (booking_data->'markup'->>'markupAmount')::numeric, 0)`;
+                const gstOf = `COALESCE((booking_data->'markup'->>'gstAmount')::numeric, 0)`;
+                const [totals] = await Booking.findAll({
+                    where: { ...where, [Op.and]: [...and, { status: 'BOOKED' }] },
+                    attributes: [
+                        [fn('COUNT', col('id')), 'bookings'],
+                        [fn('COALESCE', fn('SUM', col('amount')), 0), 'sales'],
+                        [fn('COALESCE', fn('SUM', literal(markupOf)), 0), 'profit'],
+                        [fn('COALESCE', fn('SUM', literal(gstOf)), 0), 'gst']
+                    ],
+                    raw: true
+                });
+                const sales = Number(totals?.sales) || 0;
+                const profit = Number(totals?.profit) || 0;
+                const gst = Number(totals?.gst) || 0;
+
+                // markup kept on confirmed bookings the customer cancelled
+                const counted = ['SUCCESS', 'PROCESSING', 'MANUAL'];
+                const json = `COALESCE("Booking"."booking_data"->'refunds', '[]'::jsonb)`;
+                const any = (extra) => '(' + counted.map((s) => `${json} @> '[${JSON.stringify({ status: s, ...extra })}]'::jsonb`).join(' OR ') + ')';
+                const [kept] = await Booking.findAll({
+                    where: {
+                        ...where,
+                        [Op.and]: [...and,
+                            { status: 'CANCELLED', payment_status: { [Op.in]: ['SUCCESS', 'PARTIALLY_REFUNDED'] } },
+                            literal(`(booking_data->>'confirmedAt' IS NOT NULL OR booking_data->'tripjack'->>'bookedAt' IS NOT NULL OR ${any({ supplierCancelled: true })})`),
+                            literal(`NOT ${any({ cancelledBy: 'SUPPLIER' })}`)
+                        ]
+                    },
+                    attributes: [
+                        [fn('COALESCE', fn('SUM', literal(markupOf)), 0), 'profit'],
+                        [fn('COALESCE', fn('SUM', literal(gstOf)), 0), 'gst']
+                    ],
+                    raw: true
+                });
+                const keptProfit = Math.round((Number(kept?.profit) || 0) * 100) / 100;
+                const keptGst = Math.round((Number(kept?.gst) || 0) * 100) / 100;
+                earnings = {
+                    bookings: Number(totals?.bookings) || 0,
+                    sales: Math.round(sales * 100) / 100,
+                    net: Math.round((sales - profit - gst) * 100) / 100,
+                    gst: Math.round((gst + keptGst) * 100) / 100,
+                    profit: Math.round((profit + keptProfit) * 100) / 100,
+                    keptProfit
+                };
+            } catch (error) {
+                console.error('Admin bookings earnings error:', error.message);
+            }
+
             const accounts = await AdminProviderController.loadAccounts(rows.map((row) => row.user_id)).catch((error) => {
                 console.error('Admin bookings account lookup failed:', error.message);
                 return new Map();
@@ -395,7 +589,7 @@ class AdminProviderController {
                         account: account ? { id: account.id, name: account.name, email: account.email, phone: account.phone } : null
                     };
                 }),
-                summary: { actionCount },
+                summary: { actionCount, earnings },
                 pagination: {
                     currentPage: page,
                     limit,
@@ -487,6 +681,67 @@ class AdminProviderController {
         }
     }
 
+    // POST /admin/providers/tripjack-bookings/:id/refunds/:refundId/check  { markFailed? }
+    async tripjackRefundCheck(req, res) {
+        if (req.get('X-Requested-With') !== 'XMLHttpRequest') {
+            return res.status(400).json({ success: false, message: 'Invalid request' });
+        }
+        AdminProviderController.refundLocks = AdminProviderController.refundLocks || new Set();
+        const lockKey = String(req.params.id);
+        if (AdminProviderController.refundLocks.has(lockKey)) {
+            return res.status(409).json({ success: false, message: 'A refund for this booking is already being processed' });
+        }
+        AdminProviderController.refundLocks.add(lockKey);
+        try {
+            const Booking = require('../models/Booking');
+            const Payment = require('../models/Payment');
+            const { iciciPaymentService } = require('../container').services;
+
+            const booking = await Booking.findByPk(req.params.id);
+            const refund = (booking?.booking_data?.refunds || []).find((r) => r.id === req.params.refundId);
+            if (!refund) return res.status(404).json({ success: false, message: 'Refund not found' });
+            if (refund.method !== 'GATEWAY' || !refund.refundTxnNo || !['PROCESSING', 'FAILED'].includes(refund.status)) {
+                return res.status(400).json({ success: false, message: 'This refund has no open status to check' });
+            }
+
+            const now = new Date().toISOString();
+            let patch;
+            if (req.body?.markFailed === true) {
+                if (refund.status !== 'PROCESSING') return res.status(400).json({ success: false, message: 'Only a processing refund can be marked failed' });
+                const admin = req.session?.user || {};
+                patch = { status: 'FAILED', message: 'Marked failed by admin after checking with ICICI', checkedAt: now, resolvedBy: { id: admin.id || null, name: admin.name || null } };
+            } else {
+                const payment = refund.paymentId
+                    ? await Payment.findByPk(refund.paymentId)
+                    : await Payment.findOne({ where: { booking_id: booking.id, status: 'success' }, order: [['created_at', 'DESC']] });
+                if (!payment) return res.status(400).json({ success: false, message: 'Payment of this refund was not found' });
+                const result = await iciciPaymentService.checkRefundStatus({ payment, refundTxnNo: refund.refundTxnNo, amount: refund.amount });
+                // an unclear answer does not reopen a refund already known to have failed
+                const status = result.status === 'PROCESSING' && refund.status === 'FAILED' && refund.checkedAt ? 'FAILED' : result.status;
+                patch = {
+                    status,
+                    message: result.message || refund.message,
+                    ...(status !== 'PROCESSING' && { checkedAt: now }),
+                    ...(status === 'SUCCESS' && { completedAt: now }),
+                    lastCheck: { at: now, response: result.response }
+                };
+            }
+
+            await booking.reload();
+            const refunds = (booking.booking_data?.refunds || []).map((r) => (r.id === refund.id ? { ...r, ...patch } : r));
+            const state = AdminProviderController.refundState(booking, refunds);
+            await booking.update(state.fields);
+
+            const text = { SUCCESS: 'Refund completed at ICICI', FAILED: 'Refund failed. It can be issued again.', PROCESSING: 'ICICI has not confirmed this refund yet. Check again later or in the ICICI dashboard.' };
+            return res.json({ success: true, message: text[patch.status], data: { status: patch.status, refundSummary: state.totals } });
+        } catch (error) {
+            console.error('Admin refund status check error:', error.message);
+            return res.status(502).json({ success: false, message: error.message || 'Unable to check the refund status' });
+        } finally {
+            AdminProviderController.refundLocks.delete(lockKey);
+        }
+    }
+
     // POST /admin/providers/tripjack-bookings/:id/refund
     async tripjackBookingRefund(req, res) {
         if (req.get('X-Requested-With') !== 'XMLHttpRequest') {
@@ -512,70 +767,81 @@ class AdminProviderController {
             const amount = Math.round(Number(req.body?.amount) * 100) / 100;
             const reason = String(req.body?.reason || '').trim().slice(0, 300);
             const reference = String(req.body?.reference || '').trim().slice(0, 100);
-            const totals = AdminProviderController.refundTotals(AdminProviderController.plain(booking));
+            // only matters for a confirmed booking (see retainedMarkup)
+            const cancelledBy = String(req.body?.cancelledBy || '').toUpperCase() === 'SUPPLIER' ? 'SUPPLIER' : 'CUSTOMER';
+            const totals = AdminProviderController.refundTotals(AdminProviderController.plain(booking), cancelledBy);
 
             if (!totals.paid) return res.status(400).json({ success: false, message: 'This booking has no successful payment to refund' });
             if (!['GATEWAY', 'MANUAL'].includes(method)) return res.status(400).json({ success: false, message: 'Invalid refund method' });
             if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ success: false, message: 'Enter a valid refund amount' });
-            if (amount > totals.refundable) return res.status(400).json({ success: false, message: `Maximum refundable amount is ₹${totals.refundable}` });
+            if (amount > totals.refundable) return res.status(400).json({ success: false, message: `Maximum refundable amount is ₹${totals.refundable}${totals.retained ? ` (markup ₹${totals.retained} is not refunded when the customer cancels)` : ''}` });
             if (reason.length < 5) return res.status(400).json({ success: false, message: 'Enter the refund reason' });
             if (method === 'MANUAL' && !reference) return res.status(400).json({ success: false, message: 'Enter the bank / UTR reference for a manual refund' });
-            if (booking.status === 'BOOKED' && req.body?.supplierCancelled !== true) {
-                return res.status(400).json({ success: false, message: 'This booking is confirmed. Cancel it with the supplier first and tick the confirmation.' });
-            }
-
-            let result;
-            if (method === 'GATEWAY') {
-                const payment = await Payment.findOne({ where: { booking_id: booking.id, status: 'success' }, order: [['created_at', 'DESC']] });
-                if (!payment) return res.status(400).json({ success: false, message: 'Successful gateway payment not found for this booking' });
-                result = await iciciPaymentService.refundPayment({ payment, amount });
-            } else {
-                result = { status: 'MANUAL', refundTxnNo: null, gatewayRef: reference, message: 'Recorded manually' };
+            if (['BOOKED', 'BOOKING_IN_PROGRESS', 'ON_HOLD'].includes(booking.status) && req.body?.supplierCancelled !== true) {
+                return res.status(400).json({ success: false, message: 'This booking is confirmed or may still be confirmed. Cancel it with the supplier first and tick the confirmation.' });
             }
 
             const admin = req.session?.user || {};
-            const entry = {
+            const current = booking.booking_data?.refunds;
+            let entry = {
                 id: `R${Date.now()}`,
                 amount,
                 method,
-                status: result.status,
+                status: 'MANUAL',
                 reason,
                 reference: reference || null,
-                refundTxnNo: result.refundTxnNo || null,
-                gatewayRef: result.gatewayRef || null,
-                message: result.message || null,
+                refundTxnNo: null,
+                gatewayRef: method === 'MANUAL' ? reference : null,
+                message: method === 'MANUAL' ? 'Recorded manually' : null,
                 supplierCancelled: req.body?.supplierCancelled === true,
+                cancelledBy,
+                previousStatus: booking.status,
                 by: { id: admin.id || null, name: admin.name || null, email: admin.email || null },
                 createdAt: new Date().toISOString(),
-                ...(result.status === 'SUCCESS' || result.status === 'MANUAL' ? { completedAt: new Date().toISOString() } : {}),
-                ...(result.response && { gatewayResponse: result.response })
+                ...(method === 'MANUAL' && { completedAt: new Date().toISOString() })
             };
 
-            const data = booking.booking_data || {};
-            const refunds = [...(Array.isArray(data.refunds) ? data.refunds : []), entry];
-            const after = AdminProviderController.refundTotals({ ...AdminProviderController.plain(booking), booking_data: { ...data, refunds } });
-            const fullyRefunded = after.refundable <= 0;
-            const counted = ['SUCCESS', 'PROCESSING', 'MANUAL'].includes(entry.status);
+            let payment = null;
+            let config = null;
+            if (method === 'GATEWAY') {
+                payment = await Payment.findOne({ where: { booking_id: booking.id, status: 'success' }, order: [['created_at', 'DESC']] });
+                if (!payment) return res.status(400).json({ success: false, message: 'Successful gateway payment not found for this booking' });
+                config = await iciciPaymentService.refundConfig(payment);
+                entry = { ...entry, status: 'PROCESSING', refundTxnNo: iciciPaymentService.newRefundTxnNo(), paymentId: payment.id };
+            }
 
-            await booking.update({
-                ...(counted && {
-                    payment_status: fullyRefunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
-                    ...(fullyRefunded && { status: booking.status === 'BOOKED' ? 'CANCELLED' : 'REFUNDED' })
-                }),
-                booking_data: {
-                    ...data,
-                    refunds,
-                    ...(counted && fullyRefunded && { refundRequired: false })
-                }
-            });
+            // saved before ICICI is called: a lost answer can never lead to a second refund
+            let refunds = [...(Array.isArray(current) ? current : []), entry];
+            let state = AdminProviderController.refundState(booking, refunds);
+            if (method === 'MANUAL') {
+                await booking.update(state.fields);
+            } else {
+                await booking.update({ booking_data: { ...(booking.booking_data || {}), refunds } });
 
-            if (!counted) {
+                const result = await iciciPaymentService.refundPayment({ payment, amount, refundTxnNo: entry.refundTxnNo, config });
+                entry = {
+                    ...entry,
+                    status: result.status,
+                    gatewayRef: result.gatewayRef || null,
+                    message: result.message || null,
+                    ...(result.status === 'FAILED' && { checkedAt: new Date().toISOString() }),
+                    ...(result.status === 'SUCCESS' && { completedAt: new Date().toISOString() }),
+                    ...(result.response && { gatewayResponse: result.response })
+                };
+                await booking.reload();
+                refunds = (booking.booking_data?.refunds || []).map((r) => (r.id === entry.id ? entry : r));
+                state = AdminProviderController.refundState(booking, refunds);
+                await booking.update(state.fields);
+            }
+            const after = state.totals;
+
+            if (entry.status === 'FAILED') {
                 return res.status(502).json({ success: false, message: `Refund was not accepted by the payment gateway${entry.message ? `: ${entry.message}` : ''}`, data: entry });
             }
 
             return res.json({
                 success: true,
-                message: entry.status === 'PROCESSING' ? 'Refund submitted to the payment gateway' : 'Refund recorded',
+                message: entry.status === 'PROCESSING' ? 'Refund submitted to ICICI. Use "Check status" in the refund history for the result.' : 'Refund recorded',
                 data: { refund: entry, refundSummary: after }
             });
         } catch (error) {

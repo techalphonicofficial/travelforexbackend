@@ -1341,32 +1341,14 @@
                     <div class="dropdown">
                         <button class="topbar-btn position-relative" title="Notifications" data-bs-toggle="dropdown" aria-expanded="false">
                             <i class="bi bi-bell"></i>
-                            <% if (typeof unreadNotificationCount !== 'undefined' && unreadNotificationCount > 0) { %>
-                                <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="font-size: 0.6rem;">
-                                    <%= unreadNotificationCount > 99 ? '99+' : unreadNotificationCount %>
-                                </span>
-                            <% } %>
+                            <span id="bellCount" class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger <%= typeof unreadNotificationCount !== 'undefined' && unreadNotificationCount > 0 ? '' : 'd-none' %>" style="font-size: 0.6rem;"><%= typeof unreadNotificationCount === 'undefined' ? '' : unreadNotificationCount > 99 ? '99+' : unreadNotificationCount %></span>
                         </button>
-                        <ul class="dropdown-menu dropdown-menu-end p-0 shadow-lg" style="width: 320px; border: none; border-radius: 12px; overflow: hidden;">
+                        <ul class="dropdown-menu dropdown-menu-end p-0 shadow-lg" style="width: 340px; border: none; border-radius: 12px; overflow: hidden;">
                             <li class="bg-light p-3 border-bottom d-flex justify-content-between align-items-center">
                                 <h6 class="m-0 fw-bold">Notifications</h6>
+                                <button type="button" id="bellReadAll" class="btn btn-sm btn-link p-0 text-decoration-none">Mark all read</button>
                             </li>
-                            <div style="max-height: 350px; overflow-y: auto;">
-                                <% if (typeof recentNotifications !== 'undefined' && recentNotifications.length > 0) { %>
-                                    <% recentNotifications.forEach(notif => { %>
-                                        <li>
-                                            <a class="dropdown-item p-3 border-bottom text-wrap" href="#">
-                                                <div class="d-flex w-100 justify-content-between">
-                                                    <h6 class="mb-1 fw-semibold" style="font-size: 0.85rem;"><%= notif.title %></h6>
-                                                </div>
-                                                <p class="mb-1 text-muted" style="font-size: 0.8rem;"><%= notif.message %></p>
-                                            </a>
-                                        </li>
-                                    <% }) %>
-                                <% } else { %>
-                                    <li><div class="dropdown-item p-3 text-center text-muted" style="font-size: 0.85rem;">No new notifications</div></li>
-                                <% } %>
-                            </div>
+                            <li><div id="bellList" style="max-height: 380px; overflow-y: auto;"><div class="p-3 text-center text-muted" style="font-size: 0.85rem;">Loading...</div></div></li>
                         </ul>
                     </div>
                     <button class="topbar-btn" title="Search"><i class="bi bi-search"></i></button>
@@ -1448,6 +1430,65 @@
         }
 
         setStripState(stripHidden);
+
+        /* ---------- notification bell: refreshed every 30 seconds ---------- */
+        (function () {
+            const count = document.getElementById('bellCount');
+            const list = document.getElementById('bellList');
+            if (!count || !list) return;
+
+            const ago = (value) => {
+                const min = Math.floor((Date.now() - new Date(value).getTime()) / 60000);
+                if (min < 1) return 'just now';
+                if (min < 60) return min + ' min ago';
+                if (min < 1440) return Math.floor(min / 60) + ' hr ago';
+                return new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+            };
+            const node = (tag, className, text) => {
+                const el = document.createElement(tag);
+                el.className = className;
+                if (text) el.textContent = text;
+                return el;
+            };
+
+            const render = (data) => {
+                count.textContent = data.unread > 99 ? '99+' : data.unread;
+                count.classList.toggle('d-none', !data.unread);
+                list.replaceChildren();
+                if (!data.items.length) {
+                    list.appendChild(node('div', 'p-3 text-center text-muted small', 'No notifications'));
+                    return;
+                }
+                data.items.forEach((item) => {
+                    const row = node('a', 'dropdown-item p-3 border-bottom text-wrap' + (item.read ? '' : ' bg-primary-subtle'));
+                    row.href = item.link || '#';
+                    const head = node('div', 'd-flex justify-content-between gap-2');
+                    head.appendChild(node('div', 'small ' + (item.read ? '' : 'fw-bold'), item.title));
+                    head.appendChild(node('span', 'small text-muted text-nowrap', ago(item.at)));
+                    row.appendChild(head);
+                    row.appendChild(node('div', 'small text-muted', item.message));
+                    row.addEventListener('click', async (event) => {
+                        event.preventDefault();
+                        if (!item.read) await send({ id: item.id });
+                        if (item.link) window.location.href = item.link;
+                    });
+                    list.appendChild(row);
+                });
+            };
+
+            const call = async (path, options) => {
+                const response = await fetch('/admin/alerts' + path, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }, ...options });
+                const result = await response.json();
+                if (result.success) render(result.data);
+            };
+            const load = () => (document.hidden ? null : call('').catch(() => {}));
+            const send = (body) => call('/read', { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
+
+            document.getElementById('bellReadAll').addEventListener('click', (event) => { event.stopPropagation(); send({}); });
+            document.addEventListener('visibilitychange', load);
+            setInterval(load, 30000);
+            load();
+        })();
         stripToggleBtn?.addEventListener('click', () => setStripState(true));
         stripRestoreBtn?.addEventListener('click', () => setStripState(false));
     </script>

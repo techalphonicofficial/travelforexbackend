@@ -313,6 +313,9 @@ class IciciPaymentService {
                     initiate_sale_url:
                         initiateSaleUrl,
 
+                    // refunds must use the gateway this payment was made on
+                    environment,
+
                     response:
                         gatewayResponse
                 },
@@ -514,10 +517,10 @@ class IciciPaymentService {
 
     // Cron / manual: BOOKING_IN_PROGRESS rows reconcile karo + hotelConfirmationNumber refetch
     async reconcileHotelBooking(existingBooking) {
-        const bookingData = existingBooking.booking_data || {};
-        const tj = bookingData.tripjack || bookingData.tripJack || {};
+        const startData = existingBooking.booking_data || {};
         const tripJackBookingId =
-            existingBooking.provider_booking_id || tj.review?.bookingId;
+            existingBooking.provider_booking_id ||
+            (startData.tripjack || startData.tripJack)?.review?.bookingId;
 
         if (!tripJackBookingId) throw new Error('TripJack bookingId missing for reconcile');
 
@@ -527,24 +530,53 @@ class IciciPaymentService {
         const summary = this.extractHotelBookingSummary(details);
         const status = summary.status;
 
+        // the row may have changed (e.g. a refund) while TripJack answered
+        if (existingBooking.reload) await existingBooking.reload();
+        const bookingData = existingBooking.booking_data || {};
+        const tj = bookingData.tripjack || bookingData.tripJack || {};
+        const current = existingBooking.status;
+        const checkedAt = new Date().toISOString();
+
+        // no usable answer: keep what we have
+        if (!status) {
+            await existingBooking.update({ booking_data: { ...bookingData, lastStatusCheckAt: checkedAt } });
+            return { status, internalStatus: current, summary };
+        }
+
         const MAP = {
             SUCCESS: 'BOOKED', ON_HOLD: 'ON_HOLD',
             FAILED: 'BOOKING_FAILED', ABORTED: 'BOOKING_FAILED', CANCELLED: 'CANCELLED'
         };
-        const internalStatus = MAP[status] || existingBooking.status;
+        const mapped = MAP[status];
+        const refunded = (Array.isArray(bookingData.refunds) ? bookingData.refunds : [])
+            .some((r) => ['SUCCESS', 'PROCESSING', 'MANUAL'].includes(r?.status));
+
+        let internalStatus = mapped || current;
+        let review = false;
+        if (['CANCELLED', 'REFUNDED'].includes(current) || refunded) {
+            // closed or being refunded by an admin: only a supplier cancellation may change it
+            internalStatus = current === 'BOOKED' && mapped === 'CANCELLED' ? 'CANCELLED' : current;
+            review = mapped === 'BOOKED' && current !== 'BOOKED' && !refunded;
+        } else if (current === 'BOOKED' && mapped && !['BOOKED', 'CANCELLED'].includes(mapped)) {
+            // a confirmed stay reported as failed / on hold: operations decide
+            internalStatus = 'BOOKED';
+            review = true;
+        }
 
         await existingBooking.update({
             status: internalStatus,
             booking_data: {
                 ...bookingData,
+                lastStatusCheckAt: checkedAt,
+                ...((review || (internalStatus === 'CANCELLED' && current === 'BOOKED')) && { needsManualReview: true }),
                 tripjack: {
                     ...tj,
                     bookingDetails: details,
                     summary,
-                    bookingStatus: status || 'UNKNOWN',
+                    bookingStatus: status,
                     hotelConfirmationNumber:
                         summary.hotelConfirmationNumber || tj.hotelConfirmationNumber || null,
-                    bookedAt: status === 'SUCCESS' ? (tj.bookedAt || new Date().toISOString()) : tj.bookedAt || null,
+                    bookedAt: status === 'SUCCESS' ? (tj.bookedAt || checkedAt) : tj.bookedAt || null,
                     refundRequired: internalStatus === 'BOOKING_FAILED'
                 }
             }
@@ -874,6 +906,7 @@ class IciciPaymentService {
                 };
             }
             await existingBooking.reload();
+            require('../notifications/bookingEvents').announce('PAYMENT_SUCCESS', existingBooking);
 
             // 9. TripJack Book (sirf ek baar)
             bookSubmitted = true;
@@ -1034,10 +1067,10 @@ class IciciPaymentService {
             return { status: null, orderStatus: null, pnr: null };
         }
 
-        const bookingData = booking.booking_data || {};
+        let bookingData = booking.booking_data || {};
 
         // Never touch a booking that is already final
-        if (['BOOKED', 'CANCELLED', 'BOOKING_FAILED'].includes(booking.status)) {
+        if (['BOOKED', 'CANCELLED', 'BOOKING_FAILED', 'REFUNDED'].includes(booking.status)) {
             return { status: booking.status, orderStatus: null, pnr: bookingData.pnr || null };
         }
 
@@ -1064,6 +1097,13 @@ class IciciPaymentService {
             }
         } catch (error) {
             checkError = error.message;
+        }
+
+        // the row may have changed (e.g. a refund) while TripJack answered
+        await booking.reload();
+        bookingData = booking.booking_data || {};
+        if (['BOOKED', 'CANCELLED', 'BOOKING_FAILED', 'REFUNDED'].includes(booking.status)) {
+            return { status: booking.status, orderStatus: null, pnr: bookingData.pnr || null };
         }
 
         const orderStatus = String(body?.order?.status || '').toUpperCase() || null;
@@ -1186,7 +1226,7 @@ class IciciPaymentService {
             return null;
         }
 
-        const bookingData = booking.booking_data || {};
+        let bookingData = booking.booking_data || {};
         if (!force && !ticketCheckDue(bookingData)) return bookingData.ticketSync || null;
 
         const tripJackBookingId = booking.provider_booking_id || bookingData?.fareValidate?.request?.bookingId;
@@ -1207,10 +1247,17 @@ class IciciPaymentService {
             checkError = error.message;
         }
 
+        // the row may have changed (e.g. a refund) while TripJack answered
+        await booking.reload();
+        if (booking.status !== 'BOOKED') return null;
+        bookingData = booking.booking_data || {};
+        const checkedAt = new Date().toISOString();
+
         if (checkError) {
             await booking.update({
                 booking_data: {
                     ...bookingData,
+                    lastStatusCheckAt: checkedAt,
                     ticketSync: this.ticketSyncInfo(bookingData, bookingData.ticketSync, { lastError: checkError, lastSource: source })
                 }
             });
@@ -1227,13 +1274,16 @@ class IciciPaymentService {
             passengers,
             ...(pnrs.length && { pnr: pnrs.join(', '), pnrDetails }),
             tripJack: { ...(bookingData.tripJack || {}), bookingDetails: body },
-            tripJackOrderStatus: orderStatus
+            tripJackOrderStatus: orderStatus,
+            lastStatusCheckAt: checkedAt
         };
         nextData.ticketSync = this.ticketSyncInfo(nextData, bookingData.ticketSync, { lastError: null, lastSource: source });
         // the supplier no longer reports the order as ticketed: ops must look at it
         if (orderStatus && orderStatus !== 'SUCCESS') nextData.needsManualReview = true;
 
         await booking.update({
+            // cancelled at the supplier; the refund stays with the admin
+            ...(orderStatus === 'CANCELLED' && { status: 'CANCELLED' }),
             provider_reference: pnrs.length ? pnrs.join(', ') : booking.provider_reference,
             booking_data: nextData
         });
@@ -1339,6 +1389,9 @@ class IciciPaymentService {
                         console.error('Flight ticket sync error:', booking.id, error.message)
                     );
                 }
+
+                await this.sweepConfirmedBookings();
+                await this.sweepUnpaidBookings();
             } catch (error) {
                 console.error('Flight booking reconciler error:', error.message);
             } finally {
@@ -1349,6 +1402,105 @@ class IciciPaymentService {
         this.flightReconcilerTimer = setInterval(sweep, intervalMs);
         if (this.flightReconcilerTimer.unref) this.flightReconcilerTimer.unref();
         setTimeout(sweep, 15 * 1000);
+    }
+
+    /**
+     * Bookings left unpaid for 2 hours: ask ICICI once more (a payment
+     * without callback is still processed), then show "payment not
+     * completed" so the lists stay clean. Every 10 minutes, 10 at a time.
+     */
+    async sweepUnpaidBookings(limit = 10) {
+        if (this.lastUnpaidSweep && Date.now() - this.lastUnpaidSweep < 10 * 60 * 1000) return 0;
+        this.lastUnpaidSweep = Date.now();
+
+        const { Op } = require('sequelize');
+        const Booking = require('../models/Booking');
+        const stale = await Booking.findAll({
+            where: {
+                provider: 'TRIPJACK',
+                status: 'INITIATED',
+                payment_status: 'PENDING',
+                created_at: { [Op.lt]: new Date(Date.now() - 2 * 60 * 60 * 1000) }
+            },
+            order: [['created_at', 'ASC']],
+            limit
+        });
+
+        for (const booking of stale) {
+            try {
+                const pending = await Payment.findOne({
+                    where: { booking_id: booking.id, status: 'pending' },
+                    order: [['created_at', 'DESC']]
+                });
+                if (pending) await this.checkPaymentStatus(pending).catch((error) =>
+                    console.error('Unpaid booking payment check failed:', booking.id, error.message)
+                );
+                await booking.reload();
+                // still unpaid (a found payment has already moved it on)
+                if (booking.status === 'INITIATED' && booking.payment_status === 'PENDING') {
+                    await booking.update({ status: 'PAYMENT_NOT_COMPLETED' });
+                }
+            } catch (error) {
+                console.error('Unpaid booking sweep failed:', booking.id, error.message);
+            }
+        }
+        return stale.length;
+    }
+
+    /**
+     * Confirmed bookings (and hotels on hold) until the trip is over: picks up
+     * cancellations, hotel confirmation numbers and other supplier changes.
+     * Every 30 minutes while a hotel is on hold / has no confirmation number,
+     * otherwise every 3 hours; at most 10 bookings per sweep.
+     */
+    async sweepConfirmedBookings(limit = 10) {
+        const { Op, literal } = require('sequelize');
+        const Booking = require('../models/Booking');
+        const DAY = 24 * 60 * 60 * 1000;
+
+        const due = await Booking.findAll({
+            where: {
+                provider: 'TRIPJACK',
+                booking_type: { [Op.in]: ['FLIGHT', 'HOTEL'] },
+                status: { [Op.in]: ['BOOKED', 'ON_HOLD'] },
+                created_at: { [Op.gte]: new Date(Date.now() - 400 * DAY) },
+                [Op.and]: [
+                    literal(`COALESCE(booking_data->>'supplierSyncDone', 'false') <> 'true'`),
+                    literal(`COALESCE((booking_data->>'lastStatusCheckAt')::timestamptz, 'epoch'::timestamptz) < now() - CASE
+                        WHEN status = 'ON_HOLD' OR (booking_type = 'HOTEL' AND COALESCE(booking_data->'tripjack'->>'hotelConfirmationNumber', '') = '')
+                        THEN interval '30 minutes' ELSE interval '3 hours' END`)
+                ]
+            },
+            order: [[literal(`booking_data->>'lastStatusCheckAt'`), 'ASC NULLS FIRST']],
+            limit
+        });
+
+        for (const booking of due) {
+            const data = booking.booking_data || {};
+            const isHotel = String(booking.booking_type).toUpperCase() === 'HOTEL';
+            const trips = data.review?.tripInfos;
+            const segments = (Array.isArray(trips) ? trips : []).flatMap((t) => (Array.isArray(t?.sI) ? t.sI : []));
+            const end = Date.parse(isHotel
+                ? data.search?.checkOut || data.tripjack?.summary?.stay?.checkOut
+                : segments[segments.length - 1]?.at);
+
+            try {
+                if (Number.isFinite(end) && Date.now() > end + 2 * DAY) {
+                    await booking.update({ booking_data: { ...data, supplierSyncDone: true } });
+                } else if (isHotel) {
+                    await this.reconcileHotelBooking(booking);
+                } else {
+                    await this.syncFlightTickets(booking, { source: 'status-sweep', force: true });
+                }
+            } catch (error) {
+                console.error('Confirmed booking sync failed:', booking.id, error.message);
+                // try again later instead of blocking the queue
+                await booking.reload()
+                    .then(() => booking.update({ booking_data: { ...(booking.booking_data || {}), lastStatusCheckAt: new Date().toISOString() } }))
+                    .catch(() => {});
+            }
+        }
+        return due.length;
     }
 
     /**
@@ -1383,13 +1535,18 @@ class IciciPaymentService {
      * ICICI "command" API (STATUS / REFUND): form fields + secureHash.
      */
     async iciciCommand(config, fields) {
+        // Command API (STATUS / REFUND) sits next to the sale API:
+        // ".../pg/api/v2/initiateSale" -> ".../pg/api/command"
         const base = String(config.base_url || '').replace(/\/+$/, '');
-        // Command API (STATUS / REFUND) lives next to the sale API:
-        // "/tsp/pg/api/v2/initiateSale" -> "/tsp/pg/api/command"
-        // (without the "/tsp" prefix ICICI answers 404)
-        const prefix = String(config.initiate_sale_url || '').match(/^(.*?)\/pg\/api\//)?.[1] ?? '/tsp';
-        const path = config.command_url || `${prefix}/pg/api/command`;
-        const url = /^https?:/i.test(path) ? path : `${base}/${path.replace(/^\/+/, '')}`;
+        const join = (path) => (/^https?:/i.test(path) ? path : `${base}/${String(path).replace(/^\/+/, '')}`);
+        let url;
+        if (config.command_url) {
+            url = join(config.command_url);
+        } else {
+            const root = this.buildInitiateSaleUrl(config).match(/^(.*\/pg\/api)\//)?.[1];
+            if (!root) throw new Error('ICICI command URL could not be built from the gateway configuration');
+            url = `${root}/command`;
+        }
 
         const payload = {
             merchantId: config.merchant_id,
@@ -1460,38 +1617,106 @@ class IciciPaymentService {
         return { checked: true, status: 'pending' };
     }
 
-    /**
-     * Refund (full or partial) through ICICI.
-     * Returns { status: SUCCESS | PROCESSING | FAILED, ... }.
+    /* Gateway configuration a payment was made on */
+    async refundConfig(payment) {
+        const saved = payment?.payment_data || {};
+        const environment = saved.environment || process.env.ICICI_ENVIRONMENT || 'UAT';
+        const config = await this.getGatewayConfig(environment);
+        const merchant = saved.request?.merchantId;
+        if (merchant && String(merchant) !== String(config.merchant_id)) {
+            throw new Error('This payment was made on a different ICICI merchant account than the one configured now. Refund it from the ICICI dashboard and record it as a manual refund.');
+        }
+        return config;
+    }
+
+    newRefundTxnNo() {
+        return `RFD${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
+    }
+
+    /*
+     * Refund answer -> SUCCESS | PROCESSING | FAILED.
+     * R1000 / 000 / 0000 = request accepted. FAILED only when ICICI clearly
+     * refuses; anything unclear stays PROCESSING so it is not paid twice.
      */
-    async refundPayment({ payment, amount, environment = 'UAT' }) {
+    refundOutcome(result, { statusCheck = false } = {}) {
+        const code = String(result?.responseCode || '').trim().toUpperCase();
+        const txnCode = String(result?.txnResponseCode || '').trim();
+        const txnStatus = String(result?.txnStatus || '').toUpperCase();
+        const accepted = ['000', '0000', 'R1000'].includes(code);
+        const failed = ['REJ', 'ERR', 'FAIL', 'FAILED'].includes(txnStatus);
+        const txnOk = !txnCode || ['000', '0000'].includes(txnCode);
+
+        if (failed) return 'FAILED';
+        if (txnStatus === 'SUC' && accepted && txnOk) return 'SUCCESS';
+        // a status question that is refused says nothing about the refund
+        if (statusCheck || accepted || !code) return 'PROCESSING';
+        return 'FAILED';
+    }
+
+    /**
+     * Refund (full or partial) through ICICI, started by an admin only.
+     * refundTxnNo is saved on the booking before this call.
+     * Returns { status: SUCCESS | PROCESSING | FAILED, ... }; never throws
+     * once the request may have reached ICICI.
+     */
+    async refundPayment({ payment, amount, refundTxnNo, config }) {
         if (!payment || payment.status !== 'success') {
             throw new Error('Only a successful payment can be refunded');
         }
+        const gateway = config || await this.refundConfig(payment);
+        const txnNo = refundTxnNo || this.newRefundTxnNo();
 
-        const config = await this.getGatewayConfig(environment);
-        const refundTxnNo = `RFD${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
-
-        const result = await this.iciciCommand(config, {
-            merchantTxnNo: refundTxnNo,
-            originalTxnNo: payment.merchant_txn_no,
-            transactionType: 'REFUND',
-            amount: Number(amount).toFixed(2)
-        });
-
-        const responseCode = String(result.responseCode || '').trim();
-        const txnStatus = String(result.txnStatus || '').toUpperCase();
-        const accepted = ['000', '0000'].includes(responseCode);
-
-        let status = 'FAILED';
-        if (accepted && txnStatus === 'SUC') status = 'SUCCESS';
-        else if (accepted) status = 'PROCESSING';
+        let result;
+        try {
+            result = await this.iciciCommand(gateway, {
+                merchantTxnNo: txnNo,
+                originalTxnNo: payment.merchant_txn_no,
+                transactionType: 'REFUND',
+                amount: Number(amount).toFixed(2)
+            });
+        } catch (error) {
+            const http = error?.response?.status;
+            // the request certainly did not go through
+            const notSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(error?.code) || (http >= 400 && http < 500) || !error?.isAxiosError;
+            return {
+                status: notSent ? 'FAILED' : 'PROCESSING',
+                refundTxnNo: txnNo,
+                gatewayRef: null,
+                message: notSent
+                    ? `Refund request was not accepted (${http || error.code || error.message})`
+                    : 'No clear answer from ICICI. Check the refund status before trying again.',
+                response: null
+            };
+        }
 
         return {
-            status,
-            refundTxnNo,
+            status: this.refundOutcome(result),
+            refundTxnNo: txnNo,
             gatewayRef: result.txnID || null,
-            message: result.respDescription || result.txnRespDescription || null,
+            message: result.txnRespDescription || result.respDescription || null,
+            response: result
+        };
+    }
+
+    /* Result of an earlier refund request */
+    async checkRefundStatus({ payment, refundTxnNo, amount }) {
+        const config = await this.refundConfig(payment);
+        const result = await this.iciciCommand(config, {
+            merchantTxnNo: refundTxnNo,
+            originalTxnNo: refundTxnNo,
+            transactionType: 'STATUS'
+        });
+        let status = this.refundOutcome(result, { statusCheck: true });
+        // the answer must be about this refund
+        const reported = Number(result?.amount);
+        const other = result?.merchantTxnNo && String(result.merchantTxnNo) !== String(refundTxnNo);
+        if (other || (Number.isFinite(reported) && reported > 0 && Math.round(reported * 100) !== Math.round(Number(amount) * 100))) {
+            status = 'PROCESSING';
+        }
+        return {
+            status,
+            gatewayRef: result?.txnID || null,
+            message: result?.txnRespDescription || result?.respDescription || null,
             response: result
         };
     }

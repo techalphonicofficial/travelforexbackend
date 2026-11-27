@@ -96,6 +96,34 @@ router.post('/login', (req, res) => apiCustomerController.login(req, res));
 
 /**
  * @swagger
+ * /api/v1/customers/register/verify:
+ *   post:
+ *     summary: Finish signup with the emailed OTP (creates the account, returns token)
+ *     tags: [Customers]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               challengeId: { type: string }
+ *               otp: { type: string, example: '123456' }
+ * /api/v1/customers/login/verify:
+ *   post:
+ *     summary: Finish login with the emailed OTP (returns token)
+ *     tags: [Customers]
+ * /api/v1/customers/otp/resend:
+ *   post:
+ *     summary: Send a new OTP for a signup / login step (purpose SIGNUP or LOGIN)
+ *     tags: [Customers]
+ */
+router.post('/register/verify', (req, res) => apiCustomerController.verifyRegister(req, res));
+router.post('/login/verify', (req, res) => apiCustomerController.verifyLogin(req, res));
+router.post('/otp/resend', (req, res) => apiCustomerController.resendOtp(req, res));
+
+/**
+ * @swagger
  * /api/v1/customers/profile:
  *   get:
  *     summary: Get customer profile

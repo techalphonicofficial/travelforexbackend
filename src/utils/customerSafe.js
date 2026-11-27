@@ -58,10 +58,65 @@ const CUSTOMER_STATUS = {
     REFUNDED: 'REFUNDED',
 };
 
+/* Supplier net fare / commission and the tax breakup (afC) never reach customers */
+const NET_FARE_KEYS = new Set(['NF', 'NCM', 'afC']);
+const withoutNetFares = (value, depth = 0) => {
+    if (depth > 12 || !value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((item) => withoutNetFares(item, depth + 1));
+    const out = {};
+    Object.entries(value).forEach(([key, child]) => {
+        if (NET_FARE_KEYS.has(key)) return;
+        out[key] = withoutNetFares(child, depth + 1);
+    });
+    return out;
+};
+
+/*
+ * Customer copy of the supplier hotel option: markup (saved on the booking)
+ * goes into the price and fees, cancellation charges scale with it.
+ */
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const scalePenalties = (penalties, net, total) => {
+    if (!Array.isArray(penalties) || !(net > 0) || total === net) return penalties;
+    return penalties.map((p) => {
+        if (!p || typeof p !== 'object') return p;
+        const out = { ...p };
+        ['amount', 'am'].forEach((key) => {
+            const value = Number(out[key]);
+            // supplier charge + markup, which is not refunded (free windows unchanged)
+            if (Number.isFinite(value) && value > 0) out[key] = Math.min(total, round2(value + total - net));
+        });
+        return out;
+    });
+};
+
+const customerHotelOption = (option, markup) => {
+    if (!option || typeof option !== 'object') return option;
+    const amount = Number(markup?.markupAmount) || 0;
+    const copy = pick(option, ['pricing', 'roomInfo', 'mealBasis', 'cancellation', 'inclusions', 'deadlineDateTime']);
+    if (!copy.pricing) return copy;
+    const p = copy.pricing;
+    const net = Number(p.totalPrice) || 0;
+    const total = round2(net + amount);
+    // one taxes & fees figure (markup included), no separate fee lines
+    copy.pricing = {
+        ...p,
+        totalPrice: total,
+        taxes: round2(Number(p.taxes || 0) + Number(p.mf || 0) + Number(p.mft || 0) + amount),
+        mf: 0,
+        mft: 0
+    };
+    if (!amount) return copy;
+    if (copy.cancellation?.penalties) {
+        copy.cancellation = { ...copy.cancellation, penalties: scalePenalties(copy.cancellation.penalties, net, total) };
+    }
+    return copy;
+};
+
 const toFlightData = (data) => {
-    const review = data.review || {};
+    const review = withoutNetFares(data.review || {});
     const passengers = (Array.isArray(data.passengers) ? data.passengers : []).map((p) => ({
-        ...pick(p, ['id', 'type', 'title', 'firstName', 'lastName', 'dob', 'isLead', 'pnr', 'pnrDetails', 'ticketNumber', 'ticketNumberDetails']),
+        ...pick(p, ['id', 'type', 'title', 'firstName', 'lastName', 'dob', 'isLead', 'pnr', 'pnrDetails', 'ticketNumber', 'ticketNumberDetails', 'ffAirline', 'ffNumber']),
         // documents are shown masked only
         ...(p.passportNumber && { passportNumber: `XXXX${String(p.passportNumber).slice(-4)}` }),
     }));
@@ -75,9 +130,10 @@ const toFlightData = (data) => {
             totalPriceInfo: review.totalPriceInfo,
             searchQuery: pick(review.searchQuery, ['routeInfos', 'cabinClass', 'paxInfo', 'isDomestic']),
         },
-        selectedFare: data.selectedFare,
+        selectedFare: withoutNetFares(data.selectedFare),
         passengers,
         contact: data.contact,
+        notes: data.notes,
         gstInfo: data.gstInfo ? pick(data.gstInfo, ['gstNumber', 'registeredName']) : null,
         addOns: data.addOns,
         seatSelection: data.seatSelection,
@@ -108,7 +164,23 @@ const maskGuestDocs = (guest) => {
     };
 };
 
-const toHotelData = (data) => {
+/* Supplier order summary with the price the customer paid, not the net */
+const customerHotelSummary = (summary, markup, paidAmount) => {
+    if (!summary || typeof summary !== 'object') return summary;
+    const amount = Number(markup?.markupAmount) || 0;
+    if (!amount) return summary;
+    const net = Number(markup.netAmount) || Number(summary.amount) || 0;
+    const total = Number(paidAmount) || round2(net + amount);
+    return {
+        ...summary,
+        amount: total,
+        ...(summary.cancellation && {
+            cancellation: { ...summary.cancellation, penalties: scalePenalties(summary.cancellation.penalties, net, total) }
+        })
+    };
+};
+
+const toHotelData = (data, paidAmount) => {
     const supplier = data.tripjack || data.tripJack || {};
     return {
         ...data,
@@ -116,9 +188,11 @@ const toHotelData = (data) => {
         primaryGuest: maskGuestDocs(data.primaryGuest),
         // keep only what the hotel voucher needs from the supplier copy
         tripjack: undefined,
+        // markup / net price are admin only
+        markup: undefined,
         stay: {
-            summary: supplier.summary,
-            review: supplier.review ? { option: pick(supplier.review.option, ['pricing', 'roomInfo', 'mealBasis', 'cancellation', 'inclusions', 'deadlineDateTime']) } : undefined,
+            summary: customerHotelSummary(supplier.summary, data.markup, paidAmount),
+            review: supplier.review ? { option: customerHotelOption(supplier.review.option, data.markup) } : undefined,
             selectedOption: supplier.selectedOption ? pick(supplier.selectedOption, ['pricing', 'roomInfo', 'mealBasis']) : undefined,
             hotelConfirmationNumber: supplier.hotelConfirmationNumber,
             pnr: supplier.pnr,
@@ -155,7 +229,7 @@ const toCustomerBooking = (booking) => {
         pnr: isFlight ? data.pnr || null : undefined,
         created_at: row.created_at,
         updated_at: row.updated_at,
-        booking_data: isFlight ? toFlightData(data) : toHotelData(data),
+        booking_data: isFlight ? toFlightData(data) : toHotelData(data, row.amount),
         payment_data: row.payment_data ? pick(row.payment_data, ['merchantTxnNo', 'status', 'paid_at']) : null,
     });
 };

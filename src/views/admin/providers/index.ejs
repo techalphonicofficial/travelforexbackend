@@ -290,6 +290,121 @@
     cursor: pointer;
   }
 
+  /* ---------- price markup ---------- */
+  .markup-panel {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 22px;
+    margin-bottom: 22px;
+  }
+
+  .markup-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+
+  .markup-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #111827;
+    margin: 0 0 4px;
+  }
+
+  .markup-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .markup-card {
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    padding: 16px;
+    background: #f9fafb;
+  }
+
+  .markup-card h3 {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0 0 4px;
+    color: #111827;
+  }
+
+  .markup-card .provider-muted {
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+
+  .markup-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .markup-card label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+    margin-bottom: 4px;
+  }
+
+  .markup-card input,
+  .markup-card select {
+    width: 100%;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 14px;
+    background: #fff;
+  }
+
+  .markup-example {
+    font-size: 12px;
+    color: #065f46;
+    background: #ecfdf5;
+    border-radius: 8px;
+    padding: 8px 10px;
+    line-height: 1.5;
+  }
+
+  .markup-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+
+  .markup-note {
+    font-size: 12px;
+    color: #6b7280;
+  }
+
+  .markup-chip {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #3730a3;
+    margin: 2px 4px 2px 0;
+  }
+
+  @media (max-width: 1000px) {
+    .markup-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
   @media (max-width: 700px) {
     .provider-form-grid {
       grid-template-columns: 1fr;
@@ -350,6 +465,174 @@
     </div>
 
   <% } %>
+
+  <%
+    const mk = (markup && markup.settings) || {
+      flight: {
+        domestic: { type: 'FIXED', value: 0, infant: 100 },
+        international: { type: 'FIXED', value: 0, infant: 300 }
+      },
+      hotel: { type: 'PERCENTAGE', value: 0 },
+      gstRate: 18
+    };
+    const mkText = (r, unit) => r.type === 'PERCENTAGE'
+      ? r.value + '%'
+      : '₹' + Number(r.value).toLocaleString('en-IN') + ' ' + unit;
+  %>
+
+  <!-- Price markup: customers see net + markup, TripJack is paid the net price -->
+  <div class="markup-panel" id="markup">
+
+    <div class="markup-head">
+      <div>
+        <h2 class="markup-title"><i class="bi bi-graph-up-arrow me-1"></i> Price Markup</h2>
+        <p class="provider-muted mb-1">
+          Added to TripJack flight and hotel prices shown to customers. It is included in
+          “GST &amp; other taxes”, together with GST on the markup, as one line for customers.
+          TripJack is always paid the real (net) price; the difference is your profit.
+        </p>
+        <div>
+          <span class="markup-chip">Domestic flight: <%= mkText(mk.flight.domestic, 'per pax / sector') %></span>
+          <span class="markup-chip">International flight: <%= mkText(mk.flight.international, 'per pax / trip') %></span>
+          <span class="markup-chip">Hotel: <%= mkText(mk.hotel, 'per room / night') %></span>
+          <span class="markup-chip">GST on markup: <%= mk.gstRate %>%</span>
+        </div>
+      </div>
+    </div>
+
+    <% if (!markup || !markup.providerId) { %>
+
+      <div class="alert alert-warning border-0 mb-0" style="border-radius:8px;">
+        Add the provider with name <b>TRIPJACK</b> below to set a markup.
+      </div>
+
+    <% } else { %>
+
+      <form method="POST" action="/admin/providers/markup" id="markupForm">
+
+        <div class="markup-grid">
+
+          <!-- Domestic flights -->
+          <div class="markup-card">
+            <h3><i class="bi bi-airplane me-1"></i> Domestic flights</h3>
+            <div class="provider-muted">
+              Applied on every one-way sector (a return trip is 2 sectors). Connecting flights count as 1 sector.
+            </div>
+
+            <div class="markup-row">
+              <div>
+                <label for="flight_domestic_type">Markup type</label>
+                <select id="flight_domestic_type" name="flight_domestic_type" data-markup>
+                  <option value="FIXED" <%= mk.flight.domestic.type === 'FIXED' ? 'selected' : '' %>>Fixed amount (₹)</option>
+                  <option value="PERCENTAGE" <%= mk.flight.domestic.type === 'PERCENTAGE' ? 'selected' : '' %>>Percentage (%)</option>
+                </select>
+              </div>
+              <div>
+                <label for="flight_domestic_value">Adult / child markup</label>
+                <input type="number" id="flight_domestic_value" name="flight_domestic_value"
+                       min="0" step="0.01" value="<%= mk.flight.domestic.value %>" required data-markup>
+              </div>
+            </div>
+
+            <div class="markup-row">
+              <div>
+                <label for="flight_domestic_infant">Infant (₹ per sector)</label>
+                <input type="number" id="flight_domestic_infant" name="flight_domestic_infant"
+                       min="0" step="0.01" value="<%= mk.flight.domestic.infant %>" required data-markup>
+              </div>
+            </div>
+
+            <div class="markup-example" id="example_domestic"></div>
+          </div>
+
+          <!-- International flights -->
+          <div class="markup-card">
+            <h3><i class="bi bi-globe2 me-1"></i> International flights</h3>
+            <div class="provider-muted">
+              Applied once per traveller for the whole trip (one-way or return). Connecting flights count as one trip.
+            </div>
+
+            <div class="markup-row">
+              <div>
+                <label for="flight_international_type">Markup type</label>
+                <select id="flight_international_type" name="flight_international_type" data-markup>
+                  <option value="FIXED" <%= mk.flight.international.type === 'FIXED' ? 'selected' : '' %>>Fixed amount (₹)</option>
+                  <option value="PERCENTAGE" <%= mk.flight.international.type === 'PERCENTAGE' ? 'selected' : '' %>>Percentage (%)</option>
+                </select>
+              </div>
+              <div>
+                <label for="flight_international_value">Adult / child markup</label>
+                <input type="number" id="flight_international_value" name="flight_international_value"
+                       min="0" step="0.01" value="<%= mk.flight.international.value %>" required data-markup>
+              </div>
+            </div>
+
+            <div class="markup-row">
+              <div>
+                <label for="flight_international_infant">Infant (₹ per trip)</label>
+                <input type="number" id="flight_international_infant" name="flight_international_infant"
+                       min="0" step="0.01" value="<%= mk.flight.international.infant %>" required data-markup>
+              </div>
+            </div>
+
+            <div class="markup-example" id="example_international"></div>
+          </div>
+
+          <!-- Hotels -->
+          <div class="markup-card">
+            <h3><i class="bi bi-building me-1"></i> Hotels</h3>
+            <div class="provider-muted">
+              Percentage of the room total, or a fixed amount per room per night.
+            </div>
+
+            <div class="markup-row">
+              <div>
+                <label for="hotel_type">Markup type</label>
+                <select id="hotel_type" name="hotel_type" data-markup>
+                  <option value="PERCENTAGE" <%= mk.hotel.type === 'PERCENTAGE' ? 'selected' : '' %>>Percentage (%)</option>
+                  <option value="FIXED" <%= mk.hotel.type === 'FIXED' ? 'selected' : '' %>>Fixed amount (₹)</option>
+                </select>
+              </div>
+              <div>
+                <label for="hotel_value">Markup</label>
+                <input type="number" id="hotel_value" name="hotel_value"
+                       min="0" step="0.01" value="<%= mk.hotel.value %>" required data-markup>
+              </div>
+            </div>
+
+            <div class="markup-example" id="example_hotel"></div>
+          </div>
+
+        </div>
+
+        <div class="markup-card" style="margin-top:16px;">
+          <h3><i class="bi bi-receipt me-1"></i> GST on markup</h3>
+          <div class="provider-muted">Added on top of every markup, including infant charges (flights and hotels). Confirm the rate with your CA.</div>
+          <div style="max-width:220px;">
+            <label for="gst_rate">GST rate (%)</label>
+            <input type="number" id="gst_rate" name="gst_rate" min="0" max="100" step="0.01" value="<%= mk.gstRate %>" required data-markup>
+          </div>
+        </div>
+
+        <div class="markup-footer">
+          <div class="markup-note">
+            Seats, meals and extra baggage are charged at actual cost (no markup).
+            Customer prices are rounded up to the next whole rupee.
+            <% if (mk.updatedAt) { %>
+              <br>Last updated <%= new Date(mk.updatedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) %><%= mk.updatedBy ? ' by ' + mk.updatedBy : '' %>.
+            <% } %>
+          </div>
+
+          <button type="submit" class="provider-save">
+            <i class="bi bi-check2 me-1"></i> Save Markup
+          </button>
+        </div>
+
+      </form>
+
+    <% } %>
+
+  </div>
 
   <div class="provider-panel">
 
@@ -819,5 +1102,63 @@
 
     }
   );
+
+
+  /* ---------- markup: live examples (same rules as the server) ---------- */
+  (function () {
+    const form = document.getElementById('markupForm');
+    if (!form) return;
+
+    const val = (id) => Math.max(0, Number(document.getElementById(id).value) || 0);
+    const type = (id) => document.getElementById(id).value;
+    const inr = (n) => '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    // customer price is rounded up to the next whole rupee
+    const priced = (net, raw) => (raw > 0 ? Math.ceil(Math.round((net + raw * (1 + val('gst_rate') / 100)) * 100) / 100) : net);
+    // the amount added is GST inclusive
+    const split = (added) => {
+      const profit = Math.round((added / (1 + val('gst_rate') / 100)) * 100) / 100;
+      return ' · profit <b>' + inr(profit) + '</b> · GST <b>' + inr(added - profit) + '</b>';
+    };
+
+    function flightExample(prefix, units, unitLabel, fare, infantFare) {
+      const t = type(prefix + '_type');
+      const v = val(prefix + '_value');
+      const infant = val(prefix + '_infant');
+      const adultRaw = t === 'PERCENTAGE' ? (fare * v) / 100 : v * units;
+      const adult = priced(fare, adultRaw);
+      const baby = priced(infantFare, infant * units);
+      const net = fare * 2 + infantFare;
+      const customer = adult * 2 + baby;
+      return 'Example: 2 adults + 1 infant, ' + unitLabel + ', supplier fare ' + inr(fare) +
+        ' per adult and ' + inr(infantFare) + ' per infant.<br>' +
+        'TripJack gets <b>' + inr(net) + '</b> · customer pays <b>' + inr(customer) + '</b>' + split(customer - net);
+    }
+
+    function hotelExample() {
+      const t = type('hotel_type');
+      const v = val('hotel_value');
+      const net = 12000; // 2 rooms x 2 nights
+      const raw = t === 'PERCENTAGE' ? (net * v) / 100 : v * 2 * 2;
+      const customer = priced(net, raw);
+      return 'Example: 2 rooms × 2 nights, supplier price ' + inr(net) + '.<br>' +
+        'TripJack gets <b>' + inr(net) + '</b> · customer pays <b>' + inr(customer) + '</b>' + split(customer - net);
+    }
+
+    function render() {
+      // domestic return = 2 sectors; international return = 1 trip
+      document.getElementById('example_domestic').innerHTML =
+        flightExample('flight_domestic', 1, 'one-way (1 sector)', 5000, 1500) +
+        '<br><span style="opacity:.8">A return trip applies this on each of the 2 sectors.</span>';
+      document.getElementById('example_international').innerHTML =
+        flightExample('flight_international', 1, 'return trip', 30000, 4000);
+      document.getElementById('example_hotel').innerHTML = hotelExample();
+    }
+
+    form.querySelectorAll('[data-markup]').forEach((input) => {
+      input.addEventListener('input', render);
+      input.addEventListener('change', render);
+    });
+    render();
+  })();
 
 </script>
