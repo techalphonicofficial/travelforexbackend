@@ -94,7 +94,7 @@ class BookingController {
 
                 message:
                     customerMessage(
-                        error.message,
+                        error,
                         'We could not confirm this fare. Please try again or choose another flight.'
                     )
             });
@@ -126,7 +126,7 @@ class BookingController {
             console.error('Create Hotel Booking Error:', error.message);
             return res.status(error.status || 500).json({
                 success: false,
-                message: customerMessage(error.message, 'Unable to start the booking. Please try again.')
+                message: customerMessage(error, 'Unable to start the booking. Please try again.')
             });
         }
     }
@@ -151,7 +151,7 @@ class BookingController {
             console.error('Continue to Pay Error:', error);
             return res.status(error.status || 500).json({
                 success: false,
-                message: customerMessage(error.message, 'Unable to start the payment. Please try again.')
+                message: customerMessage(error, 'Unable to start the payment. Please try again.')
             });
         }
     }   

@@ -1,10 +1,11 @@
 const { customerMessage } = require('../utils/customerSafe');
+const { friendlyErrors } = require('../utils/friendlyError');
 
 /* Customer-facing error: no supplier names or internals */
 const fail = (res, error, fallback) => {
     console.error('Flight API error:', error?.message);
     const status = Number(error?.status) >= 400 && Number(error?.status) < 500 ? 400 : 502;
-    return res.status(status).json({ success: false, message: customerMessage(error?.message, fallback) });
+    return res.status(status).json({ success: false, message: customerMessage(error, fallback) });
 };
 
 class TripJackFlightController {
@@ -18,7 +19,7 @@ class TripJackFlightController {
         try {
             const result = await this.tripJackFlightService.airSearchAll(req.body);
             if (this.markupService) await this.markupService.applyFlightSearch(result, req.body);
-            return res.json(result);
+            return res.json(friendlyErrors(result, 'Unable to search flights right now. Please try again.'));
         } catch (error) {
             return fail(res, error, 'Unable to search flights right now. Please try again.');
         }
@@ -27,7 +28,7 @@ class TripJackFlightController {
     async fareRule(req, res) {
         try {
             const result = await this.tripJackFlightService.fareRule(req.body);
-            return res.json(result);
+            return res.json(friendlyErrors(result, 'Fare rules are not available right now.'));
         } catch (error) {
             return fail(res, error, 'Fare rules are not available right now.');
         }
@@ -37,10 +38,11 @@ class TripJackFlightController {
         try {
             const result = await this.tripJackFlightService.review(req.body);
             if (result?.success === false) {
-                return res.json({ ...result, message: customerMessage(result.message, 'This fare is no longer available. Please choose another flight.') });
+                const fallback = 'This fare is no longer available. Please choose another flight.';
+                return res.json(friendlyErrors({ ...result, message: customerMessage({ message: result.message, data: result.error }, fallback) }, fallback));
             }
             if (this.markupService) await this.markupService.applyFlightReview(result);
-            return res.json(result);
+            return res.json(friendlyErrors(result, 'This fare is no longer available. Please choose another flight.'));
         } catch (error) {
             return fail(res, error, 'This fare is no longer available. Please choose another flight.');
         }
@@ -49,7 +51,7 @@ class TripJackFlightController {
     async seat(req, res) {
         try {
             const result = await this.tripJackFlightService.seat(req.body);
-            return res.json(result);
+            return res.json(friendlyErrors(result, 'Seat map is not available right now.'));
         } catch (error) {
             return fail(res, error, 'Seat map is not available right now.');
         }

@@ -28,6 +28,23 @@
         </div>
       <% }) %>
     </div>
+
+    <div class="card border-0 shadow-sm mt-4"><div class="card-body">
+      <h2 class="h5 fw-bold mb-1">Hold booking pop-up</h2>
+      <p class="text-muted small mb-3">Shown when the customer clicks "Hold" on the Review &amp; Pay page (flights and hotels). No hold is made on the portal; the customer contacts customer care. Each number gets Call, Message and WhatsApp buttons, with the booking details filled in the message.</p>
+      <div class="row g-3">
+        <div class="col-lg-8">
+          <label class="form-label fw-semibold" for="hold_message">Pop-up text</label>
+          <textarea class="form-control" id="hold_message" name="hold_message" rows="4" maxlength="1000"><%= content.hold.message %></textarea>
+        </div>
+        <div class="col-lg-4">
+          <label class="form-label fw-semibold" for="hold_numbers">Customer care numbers (one per line)</label>
+          <textarea class="form-control" id="hold_numbers" name="hold_numbers" rows="4" maxlength="600"><%= content.hold.numbers.join('\n') %></textarea>
+          <div class="form-text">With country code, e.g. +91 93126 97020. Up to 6 numbers. The same number is used for WhatsApp.</div>
+        </div>
+      </div>
+    </div></div>
+
     <div class="text-end mt-3"><button type="submit" class="btn btn-primary px-4">Save content</button></div>
   </form>
 </section>

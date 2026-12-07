@@ -9,6 +9,25 @@ const FIELDS = ['disclaimerTitle', 'disclaimer', 'instructions', 'terms'];
 const LIST_FIELDS = ['instructions', 'terms'];
 const MAX = { disclaimerTitle: 120, disclaimer: 1500, instructions: 8000, terms: 12000 };
 
+/*
+ * "Hold" on the Review & Pay page: no hold is made, the customer is asked
+ * to contact customer care (call / SMS / WhatsApp). Same for flights and hotels.
+ */
+const HOLD_DEFAULTS = {
+    message: 'To hold this booking, please contact our customer care team by call, message or WhatsApp. Holds are subject to airline/hotel guidelines and availability for the selected fare or room.',
+    numbers: ['+91 93126 97020', '+91 93113 97020', '+91 93100 97020']
+};
+const MAX_HOLD_NUMBERS = 6;
+
+/* Phone numbers with a country code: "+91 93126 97020" (10-15 digits) */
+const holdNumbers = (value) => toList(value, 600)
+    .map((line) => line.replace(/[^\d+]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((line) => {
+        const digits = line.replace(/\D/g, '');
+        return digits.length >= 10 && digits.length <= 15;
+    })
+    .slice(0, MAX_HOLD_NUMBERS);
+
 const DEFAULTS = {
     flight: {
         disclaimerTitle: 'Please note before you continue',
@@ -79,6 +98,12 @@ class BookingContentService {
                 out[type][field] = value.length ? value : defaults[field];
             });
         });
+        const message = clean(raw?.hold?.message, 1000);
+        const numbers = holdNumbers(raw?.hold?.numbers);
+        out.hold = {
+            message: message || HOLD_DEFAULTS.message,
+            numbers: numbers.length ? numbers : HOLD_DEFAULTS.numbers
+        };
         return out;
     }
 
@@ -98,6 +123,7 @@ class BookingContentService {
             raw[type] = {};
             FIELDS.forEach((field) => { raw[type][field] = body[`${type}_${field}`]; });
         });
+        raw.hold = { message: body.hold_message, numbers: body.hold_numbers };
         const content = BookingContentService.normalize(raw);
         await this.repo.set(KEY, JSON.stringify(content));
         return content;

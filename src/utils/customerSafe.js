@@ -6,21 +6,17 @@
  * Admin screens use the full booking instead.
  */
 
+const { friendlyError } = require('./friendlyError');
+
 const SUPPLIER_TEXT = /\btrip\s*jack('s)?\b\s*/gi;
 // supplier booking ids: TJS... (flights), TJP... (hotels)
 const SUPPLIER_ID = /^TJ[A-Z]\d{6,}$/i;
 
-/* Supplier-free error / status text for customers */
-const customerMessage = (message, fallback = 'Something went wrong. Please try again.') => {
-    let text = String(message || '').replace(SUPPLIER_TEXT, '').replace(/\s{2,}/g, ' ').trim();
-    if (!text) return fallback;
-
-    // Technical / internal messages are not shown as they are
-    if (/bookingId is missing|payload is missing|not configured|ECONN|ETIMEDOUT|timeout of \d+ms|socket hang up|status code 5\d\d|Unexpected token|Cannot read prop/i.test(text)) {
-        return fallback;
-    }
-    return text.charAt(0).toUpperCase() + text.slice(1);
-};
+/*
+ * Supplier-free, readable error text for customers.
+ * Accepts a message or an error object (its supplier error code is used too).
+ */
+const customerMessage = (message, fallback = 'Something went wrong. Please try again.') => friendlyError(message, fallback);
 
 /* Remove supplier ids / names from any nested value */
 const scrub = (value) => {
@@ -203,7 +199,8 @@ const toHotelData = (data, paidAmount) => {
         validationError: undefined,
         fareValidate: undefined,
         statusChecks: undefined,
-        ...(data.bookingError && { bookingError: { message: customerMessage(data.bookingError.message, 'We could not confirm your booking.') } }),
+        ...(data.bookingError && { bookingError: { message: customerMessage(data.bookingError, 'We could not confirm your booking.') } }),
+        ...(data.error && { error: { message: customerMessage(data.error, 'We could not confirm your booking.'), failedAt: data.error.failedAt } }),
     };
 };
 

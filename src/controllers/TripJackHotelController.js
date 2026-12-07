@@ -1,4 +1,5 @@
 const { customerMessage } = require('../utils/customerSafe');
+const { friendlyErrors } = require('../utils/friendlyError');
 
 /* Customer-facing error: no supplier names or raw supplier payloads */
 const fail = (res, label, error, fallback) => {
@@ -6,7 +7,7 @@ const fail = (res, label, error, fallback) => {
     const status = Number(error?.status) >= 400 && Number(error?.status) < 500 ? 400 : 502;
     return res.status(status).json({
         success: false,
-        message: customerMessage(error?.message, fallback)
+        message: customerMessage(error, fallback)
     });
 };
 
@@ -41,7 +42,7 @@ class TripJackHotelController {
             const data = await this.tripJackHotelService.listing(req.body);
             this.rememberStay(req.body, data);
             await this.withMarkup(data, req.body);
-            return res.status(200).json({ success: true, data });
+            return res.status(200).json({ success: true, data: friendlyErrors(data, 'Unable to search hotels right now. Please try again.') });
         } catch (error) {
             return fail(res, 'listing', error, 'Unable to search hotels right now. Please try again.');
         }
@@ -52,7 +53,7 @@ class TripJackHotelController {
             const data = await this.tripJackHotelService.pricing(req.body);
             this.rememberStay(req.body, data);
             await this.withMarkup(data, req.body);
-            return res.status(200).json({ success: true, data });
+            return res.status(200).json({ success: true, data: friendlyErrors(data, 'Rooms for this hotel are not available right now.') });
         } catch (error) {
             return fail(res, 'pricing', error, 'Rooms for this hotel are not available right now.');
         }
@@ -64,7 +65,7 @@ class TripJackHotelController {
             const { checkIn, checkOut, ...payload } = req.body || {};
             const data = await this.tripJackHotelService.review(payload);
             await this.withMarkup(data, { correlationId: payload.correlationId, checkIn, checkOut });
-            return res.status(200).json({ success: true, data });
+            return res.status(200).json({ success: true, data: friendlyErrors(data, 'This room is no longer available. Please choose another room.') });
         } catch (error) {
             return fail(res, 'review', error, 'This room is no longer available. Please choose another room.');
         }
