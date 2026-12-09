@@ -1,4 +1,8 @@
-const { Op, literal } = require('sequelize');
+const { Op, col, fn, literal } = require('sequelize');
+
+const titleCaseWords = (value) => String(value || '')
+    .toLowerCase()
+    .replace(/\b([a-z])/g, (char) => char.toUpperCase());
 
 class TripJackContentService {
     constructor(tripJackClient, tripJackCityRegionModel) {
@@ -76,7 +80,7 @@ class TripJackContentService {
 
         // one row per place (the same place can come in upper and mixed case)
         const seen = new Set();
-        return rows
+        const places = rows
             .map((row) => {
                 const plain = row.get ? row.get({ plain: true }) : row;
                 const vicinity = String(plain.regionType).toUpperCase() === 'MULTI_CITY_VICINITY';
@@ -94,6 +98,52 @@ class TripJackContentService {
                 return true;
             })
             .slice(0, Math.min(Math.max(Number(limit) || 10, 1), 20));
+
+        // a whole country ("maldives", "thailand"): first, when no place has that exact name
+        const countries = countryName ? [] : await this.matchingCountries(text).catch(() => []);
+        const countryRows = countries
+            .filter((country) => !places.some((place) =>
+                String(place.countryName).toUpperCase() === country &&
+                String(place.cityName).toUpperCase() === country))
+            .map((country) => {
+                const name = titleCaseWords(country);
+                return {
+                    cityRegionId: null,
+                    cityName: name,
+                    displayName: name,
+                    regionName: name,
+                    countryName: country,
+                    regionType: 'COUNTRY',
+                    fullRegionName: `All hotels in ${name}`,
+                    matchRank: 0.4
+                };
+            });
+
+        return [...countryRows, ...places].slice(0, Math.min(Math.max(Number(limit) || 10, 1), 20));
+    }
+
+    /*
+     * Countries whose name is or starts with the text (upper case).
+     * India is left out: a whole-India hotel list is not useful.
+     * The country list is read once a day.
+     */
+    async matchingCountries(text) {
+        const query = String(text || '').trim().toUpperCase();
+        if (query.length < 3) return [];
+        if (!this.countryCache || Date.now() - this.countryCache.at > 24 * 60 * 60 * 1000) {
+            const rows = await this.tripJackCityRegionModel.findAll({
+                attributes: [[fn('DISTINCT', fn('UPPER', col('countryName'))), 'name']],
+                raw: true
+            });
+            this.countryCache = {
+                at: Date.now(),
+                list: rows.map((row) => String(row.name || '').trim()).filter(Boolean)
+            };
+        }
+        return this.countryCache.list
+            .filter((name) => name !== 'INDIA' && (name === query || name.startsWith(query)))
+            .sort((a, b) => (a === query ? -1 : b === query ? 1 : a.length - b.length))
+            .slice(0, 2);
     }
 
     /**

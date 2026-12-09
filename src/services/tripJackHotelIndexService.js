@@ -93,14 +93,19 @@ class TripJackHotelIndexService {
             WHEN lower("name") LIKE ${escape(`${esc(words[0])}%`)} THEN 1
             WHEN lower("name") LIKE ${escape(`% ${esc(words[0])}%`)} THEN 2
             ELSE 3 END
-            + CASE WHEN lower(coalesce("countryName", '')) = 'india' THEN 0 ELSE 1.5 END)`;
+            -- hotels in the typed place come first: "singapore" -> Fairmont Singapore,
+            -- not "OYO … Singapore Mall" in Lucknow
+            + CASE
+                WHEN lower(coalesce("cityName", '')) = ${escape(text)} OR lower(coalesce("countryName", '')) = ${escape(text)} THEN -0.5
+                WHEN lower(coalesce("countryName", '')) = 'india' THEN 0
+                ELSE 1.5 END)`;
 
         const rows = await this.model.findAll({
             where: {
                 [Op.and]: words.map((word) => literal(`${haystack} LIKE ${escape(`%${esc(word)}%`)}`)),
                 ...(countryName && { countryName: { [Op.iLike]: countryName } })
             },
-            attributes: ['tjHotelId', 'name', 'cityName', 'stateName', 'countryName', 'starRating', 'propertyType', [literal(rankSql), 'matchRank']],
+            attributes: ['tjHotelId', 'name', 'cityName', 'stateName', 'countryName', 'cityRegionId', 'starRating', 'propertyType', [literal(rankSql), 'matchRank']],
             order: [
                 [literal(rankSql), 'ASC'],
                 // well-known chains before budget listings (supplier star ratings are unreliable)
