@@ -38,6 +38,8 @@ const allowedOrigins = [
   'https://travel-forex.com',
   'https://www.travel-forex.com',
   'http://192.168.0.166:3000',
+  // local testing on another port, e.g. CORS_EXTRA_ORIGINS=http://localhost:3005
+  ...String(process.env.CORS_EXTRA_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
 ];
 
 app.use(

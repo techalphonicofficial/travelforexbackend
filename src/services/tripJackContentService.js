@@ -141,7 +141,7 @@ class TripJackContentService {
             };
         }
         return this.countryCache.list
-            .filter((name) => name !== 'INDIA' && (name === query || name.startsWith(query)))
+            .filter((name) => name !== 'INDIA' && (name === query || (query.length >= 4 && name.startsWith(query))))
             .sort((a, b) => (a === query ? -1 : b === query ? 1 : a.length - b.length))
             .slice(0, 2);
     }
